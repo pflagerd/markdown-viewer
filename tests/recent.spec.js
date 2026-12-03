@@ -1,9 +1,12 @@
-// File > Recently Viewed: the list of files opened before, kept in IndexedDB.
+// File > Recently Viewed: the list of files opened before, kept by node in
+// ~/.config/markdown-viewer/recent.json (here: in the test's own folder).
 const {
   test, expect, openApp, appErrors, writeFile, removeFile, openFiles, openMarkdown,
   view, rerender, statusText, tabs, tab, shownFilename,
   openFileMenu, fileMenuItem, clickFileMenuItem, openRecentMenu, recentItems, clickRecentItem,
+  filePath, work,
 } = require('./helpers');
+const fs = require('fs');
 
 test.beforeEach(async ({ page }) => { await openApp(page); });
 
@@ -148,19 +151,8 @@ test.describe('the list', () => {
   });
 
   test('two different files with the same name are both listed', async ({ page }) => {
-    await page.evaluate(async () => {
-      const root = await navigator.storage.getDirectory();
-      const handles = [];
-      for (const dirName of ['one', 'two']) {
-        const dir = await root.getDirectoryHandle(dirName, { create: true });
-        const handle = await dir.getFileHandle('notes.md', { create: true });
-        const w = await handle.createWritable();
-        await w.write(`# Notes from ${dirName}`);
-        await w.close();
-        handles.push(handle);
-      }
-      await openHandles(handles);
-    });
+    for (const dirName of ['one', 'two']) await writeFile(page, `${dirName}/notes.md`, `# Notes from ${dirName}`);
+    await page.evaluate((paths) => openPaths(paths), ['one', 'two'].map((d) => filePath(page, `${d}/notes.md`)));
     expect(await recentItems(page)).toEqual(['notes.md', 'notes.md']);
     // The upper one is the one opened last.
     await clickFileMenuItem(page, 'Close All');
@@ -206,12 +198,7 @@ test.describe('the list', () => {
 
   test('a file that could not be read is not added to the list', async ({ page }) => {
     await writeFile(page, 'fine.md', '# Fine');
-    await page.evaluate(async () => {
-      const dir = await navigator.storage.getDirectory();
-      const gone = await dir.getFileHandle('gone.md', { create: true });
-      await dir.removeEntry('gone.md');
-      await openHandles([gone, await dir.getFileHandle('fine.md')]);
-    });
+    await page.evaluate((paths) => openPaths(paths), [filePath(page, 'gone.md'), filePath(page, 'fine.md')]);
     await expect(status(page)).toHaveText(/Could not read gone\.md/);
     expect(await recentItems(page)).toEqual(['fine.md']);
   });
@@ -430,12 +417,7 @@ test.describe('Clear', () => {
     await openRecentMenu(page);
     await submenu(page).getByRole('menuitem', { name: 'Clear' }).click();
     await expect.poll(() => freshRecentItems(page)).toEqual([]);
-    const onDisk = await page.evaluate(async () => {
-      const names = [];
-      for await (const name of (await navigator.storage.getDirectory()).keys()) names.push(name);
-      return names.sort();
-    });
-    expect(onDisk).toEqual(['a.md', 'b.md', 'c.md']);
+    expect(fs.readdirSync(work(page).dir).sort()).toEqual(['a.md', 'b.md', 'c.md']);
   });
 
   test('files viewed after Clear are listed again', async ({ page }) => {
@@ -465,7 +447,7 @@ test.describe('persistence and other windows', () => {
   test('the list survives a reload of the page, the open documents do not', async ({ page }) => {
     await openOneByOne(page, ABC);
     await page.reload();
-    await page.waitForFunction(() => typeof openHandles === 'function');
+    await page.waitForFunction(() => typeof openPaths === 'function');
     await expect(heading(page)).toHaveText('Markdown Viewer');
     expect(await shownFilename(page)).toBe('No file open');
     expect(await recentItems(page)).toEqual(['c.md', 'b.md', 'a.md']);
@@ -474,7 +456,7 @@ test.describe('persistence and other windows', () => {
   test('after a reload of the page an entry still opens its file', async ({ page }) => {
     await openOneByOne(page, ABC);
     await page.reload();
-    await page.waitForFunction(() => typeof openHandles === 'function');
+    await page.waitForFunction(() => typeof openPaths === 'function');
     await clickRecentItem(page, 'a.md');
     await expect(heading(page)).toHaveText('Alpha');
     expect(await shownFilename(page)).toBe('a.md');
@@ -488,7 +470,7 @@ test.describe('persistence and other windows', () => {
     await submenu(page).getByRole('menuitem', { name: 'Clear' }).click();
     await expect.poll(() => freshRecentItems(page)).toEqual([]);
     await page.reload();
-    await page.waitForFunction(() => typeof openHandles === 'function');
+    await page.waitForFunction(() => typeof openPaths === 'function');
     expect(await recentItems(page)).toEqual([]);
   });
 

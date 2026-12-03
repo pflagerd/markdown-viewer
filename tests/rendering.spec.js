@@ -1,5 +1,5 @@
 // What a Markdown document looks like once the app has rendered it.
-const { test, expect, openApp, openMarkdown, openFiles, appErrors, view, rerender, statusText } = require('./helpers');
+const { test, expect, openApp, openMarkdown, openFiles, appErrors, view, rerender, statusText, writeFile, tabs } = require('./helpers');
 
 test.beforeEach(async ({ page }) => { await openApp(page); });
 
@@ -121,25 +121,108 @@ test.describe('links', () => {
     await expect(heading).toBeInViewport();
   });
 
-  test('a relative link is marked as unresolved and explains why in its tooltip', async ({ page }) => {
+  test('a relative link to a Markdown file is marked as one the viewer opens', async ({ page }) => {
     await openMarkdown(page, '[other](other.md) and [deep](docs/guide.md#intro)');
     const link = view(page).getByRole('link', { name: 'other' });
-    await expect(link).toHaveClass(/\bunresolved\b/);
-    await expect(link).toHaveAttribute('title', /other\.md/);
+    await expect(link).toHaveClass(/\blocal-md\b/);
+    await expect(link).toHaveAttribute('title', 'other.md');
     await expect(link).not.toHaveAttribute('target');
-    await expect(view(page).getByRole('link', { name: 'deep' })).toHaveClass(/\bunresolved\b/);
+    await expect(view(page).getByRole('link', { name: 'deep' })).toHaveClass(/\blocal-md\b/);
   });
 
-  test('clicking a relative link does not navigate and shows a status message', async ({ page }) => {
+  test('clicking a relative link to a Markdown file opens it in a new tab of the viewer', async ({ page }) => {
+    await writeFile(page, 'other.md', '# Other');
     await openMarkdown(page, '# Title\n\n[other](other.md)');
     const url = page.url();
-    expect(await statusText(page)).toBe('');
 
     await view(page).getByRole('link', { name: 'other' }).click();
 
-    await expect(page.locator('#status')).toContainText('other.md');
+    await expect(view(page).locator('h1')).toHaveText('Other');
+    expect(page.url()).toBe(url);
+    expect(await tabs(page)).toEqual({ names: ['doc.md', 'other.md'], active: 'other.md' });
+  });
+
+  test('a relative link into a subfolder, with a #heading, opens that file and goes to the heading', async ({ page }) => {
+    const filler = Array.from({ length: 80 }, (_, i) => `Line ${i}`).join('\n\n');
+    await writeFile(page, 'sub/far.md', `# Far\n\n${filler}\n\n## The end\n\nbottom`);
+    await openMarkdown(page, '[far](sub/far.md#the-end)');
+
+    await view(page).getByRole('link', { name: 'far' }).click();
+
+    await expect(view(page).locator('h1')).toHaveText('Far');
+    await expect(view(page).locator('#the-end')).toBeInViewport();
+  });
+
+  test('a percent-encoded relative link reaches a file with spaces in its name', async ({ page }) => {
+    await writeFile(page, 'my notes.md', '# Spaced');
+    await openMarkdown(page, '[spaced](my%20notes.md)');
+    await view(page).getByRole('link', { name: 'spaced' }).click();
+    await expect(view(page).locator('h1')).toHaveText('Spaced');
+  });
+
+  test('a relative link to a Markdown file that is not there is reported and opens nothing', async ({ page }) => {
+    await openMarkdown(page, '# Title\n\n[gone](gone.md)');
+    await view(page).getByRole('link', { name: 'gone' }).click();
+    await expect(page.locator('#status')).toContainText('Could not read gone.md');
+    await expect(view(page).locator('h1')).toHaveText('Title');
+    expect(await tabs(page)).toEqual({ names: [], active: null });
+  });
+
+  test('a relative link to something other than Markdown is marked as unresolved and explains why', async ({ page }) => {
+    await openMarkdown(page, '[prog](prog.py) and [folder](sub/)');
+    const link = view(page).getByRole('link', { name: 'prog' });
+    await expect(link).toHaveClass(/\bunresolved\b/);
+    await expect(link).toHaveAttribute('title', /Only Markdown files.*prog\.py/);
+    await expect(link).not.toHaveAttribute('target');
+    await expect(view(page).getByRole('link', { name: 'folder' })).toHaveClass(/\bunresolved\b/);
+  });
+
+  test('clicking an unresolved relative link does not navigate and shows a status message', async ({ page }) => {
+    await openMarkdown(page, '# Title\n\n[prog](prog.py)');
+    const url = page.url();
+    expect(await statusText(page)).toBe('');
+
+    await view(page).getByRole('link', { name: 'prog' }).click();
+
+    await expect(page.locator('#status')).toContainText('prog.py');
     expect(page.url()).toBe(url);
     await expect(view(page).locator('h1')).toHaveText('Title');
+  });
+});
+
+test.describe('local images', () => {
+  // A 1×1 PNG
+  const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+
+  test('an image next to the document is shown, read by node as a data: URL', async ({ page }) => {
+    await writeFile(page, 'img/dot.png', PNG);
+    await openMarkdown(page, '![a dot](img/dot.png)');
+    const img = view(page).locator('img');
+    await expect(img).toHaveAttribute('src', /^data:image\/png;base64,/);
+    await expect.poll(() => img.evaluate((el) => el.naturalWidth)).toBe(1);
+  });
+
+  test('an image in raw HTML with a relative src is shown too', async ({ page }) => {
+    await writeFile(page, 'dot.png', PNG);
+    await openMarkdown(page, '<img src="dot.png" alt="html dot">');
+    await expect(view(page).locator('img')).toHaveAttribute('src', /^data:image\/png;base64,/);
+  });
+
+  test('a local image that is missing is marked, and the page never asks its own origin for it', async ({ page }) => {
+    const asked = [];
+    page.on('request', (r) => { if (r.url().includes('nothere')) asked.push(r.url()); });
+    await openMarkdown(page, '![gone](nothere.png)');
+    const img = view(page).locator('img');
+    await expect(img).toHaveClass(/\bmissing\b/);
+    await expect(img).toHaveAttribute('title', /nothere\.png.*No such file/);
+    expect(asked).toEqual([]);
+  });
+
+  test('a local file that is not an image is not loaded as one', async ({ page }) => {
+    await writeFile(page, 'secret.txt', 'not an image');
+    await openMarkdown(page, '![x](secret.txt)');
+    await expect(view(page).locator('img')).toHaveAttribute('title', /Not an image/);
+    await expect(view(page).locator('img')).not.toHaveAttribute('src');
   });
 });
 

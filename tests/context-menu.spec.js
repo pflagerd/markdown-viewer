@@ -13,7 +13,7 @@
 // defaultPrevented" is what suppresses it, and that is what is asserted.
 const {
   test, expect, openApp, openFiles, openMarkdown, writeFile, rerender, appErrors, view, tabs, tab,
-  statusText, shownFilename, openFileMenu, fileMenuItem,
+  statusText, shownFilename, openFileMenu, fileMenuItem, removeFile,
 } = require('./helpers');
 
 const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -70,9 +70,9 @@ async function instrument(page) {
       prevented: e.defaultPrevented, x: e.clientX, y: e.clientY,
     }));
     window.__picker = 0;
-    window.showOpenFilePicker = async () => {
+    window.chooseFiles = async () => {   // the Open dialog, cancelled
       window.__picker++;
-      throw new DOMException('cancelled by the test', 'AbortError');
+      return null;
     };
   });
 }
@@ -606,7 +606,7 @@ test.describe('Reload', () => {
 
   test('says so when the file has disappeared', async ({ page }) => {
     await openMarkdown(page, '# Before');
-    await page.evaluate(async () => (await navigator.storage.getDirectory()).removeEntry('doc.md'));
+    await removeFile(page, 'doc.md');
     await rightClick(page, view(page).locator('h1'));
     await item(page, 'Reload').click();
     await expect(page.locator('#status')).toContainText('Could not read doc.md');
@@ -983,14 +983,16 @@ test.describe('a right-click never', () => {
     expect(page.url()).not.toContain('#');
   });
 
-  test('reports a relative link as not followable (only a click does)', async ({ page }) => {
+  test('follows a relative link to a Markdown file (only a click does)', async ({ page }) => {
     await openMarkdown(page, SAMPLE);
     await rightClick(page, view(page).getByRole('link', { name: 'relative link' }));
     expect(await statusText(page)).toBe('');
-    // Control: a left click on the same link does report it.
+    expect(await tabs(page)).toEqual({ names: [], active: null });
+    // Control: a left click on the same link does try to open it (the file
+    // is not there, which is reported).
     await page.keyboard.press('Escape');
     await view(page).getByRole('link', { name: 'relative link' }).click();
-    await expect(page.locator('#status')).toContainText('cannot be followed');
+    await expect(page.locator('#status')).toContainText('Could not read other.md');
   });
 
   test('changes the active tab or closes a tab', async ({ page }) => {

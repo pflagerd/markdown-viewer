@@ -4,52 +4,75 @@
 //
 // IMPORTANT: import `test` from here, NOT from '@playwright/test'.
 //
-// Why: the app keeps FileSystemFileHandle objects in IndexedDB (Recently
-// Viewed). Playwright's normal `context` fixture is an off-the-record
-// (incognito-like) browser context, and in Chromium 1243 reading a file handle
-// back out of IndexedDB in such a context kills the whole browser process
-// (SIGTRAP; "Target page, context or browser has been closed") - headless
-// shell, new headless and headed alike. In a regular profile the same code
-// works. So the `context`/`page` fixtures below start a *persistent* context
-// on a brand-new, empty profile directory for every test. That is the real
-// app code against the real IndexedDB, nothing is stubbed, and every test
-// still starts with empty storage (no IndexedDB, no private file system, no
-// service worker, no caches).
+// The page runs as it does in window mode (./launch FILE): it is loaded from
+// launch's made-up origin http://markdown-viewer.localhost, answered by
+// launch's own serve() (here through page.route instead of the DevTools
+// pipe), and window.chromeApp is defined before the page's scripts run,
+// with every call answered by the real api.js in this test process. Each
+// test gets its own folder of files (its "disk") and its own Recently Viewed
+// list, so nothing touches your files or your ~/.config.
 //
-// What tests cannot do: drive the native file picker (File > Open...) or the
-// File Handling API launch queue. Files are created in the origin private file
-// system instead and handed to the app's own openHandles(), which is exactly
-// what the picker and the launch queue call. Handles from the private file
-// system never need a permission prompt, so the permission branch of
-// "Recently Viewed" is not exercised.
+// What tests cannot do: click through the Open dialog's real folders of your
+// computer. Files are written into the test's folder instead and opened with
+// the app's own openPaths(), which is what the dialog, the launcher and
+// links call; the dialog itself is tested in file-menu.spec.js against the
+// test's folder.
 
 const base = require('@playwright/test');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { makeApi } = require('../api.js');
+const { serve, ORIGIN } = require('../launch');
 
 const expect = base.expect;
 
+const workDirs = new WeakMap();   // browser context -> { root, dir, recentFile, api }
+
+// Set up per browser context, so that every page (window) of a test shares
+// one folder of files and one Recently Viewed list, as windows of one
+// launch do.
 const test = base.test.extend({
-  context: async ({ playwright, browserName, launchOptions, headless, channel, baseURL,
-    viewport, colorScheme, locale, timezoneId }, use) => {
-    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-viewer-test-'));
-    const context = await playwright[browserName].launchPersistentContext(profile, {
-      ...launchOptions,
-      headless,
-      channel,
-      baseURL,
-      viewport,
-      colorScheme,
-      locale,
-      timezoneId,
+  context: async ({ context }, use) => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-viewer-test-')));
+    const dir = path.join(root, 'docs');
+    fs.mkdirSync(dir);
+    const recentFile = path.join(root, 'config', 'recent.json');
+    const api = makeApi({ recentFile });
+    workDirs.set(context, { root, dir, recentFile, api });
+    await context.route(`${ORIGIN}/**`, async (route) => {
+      const res = await serve(new URL(route.request().url()));
+      if (!res) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' });
+      return route.fulfill({ status: 200, headers: res.headers, body: res.body });
+    });
+    await context.exposeBinding('__mvCall', async (_source, op, args) => {
+      try {
+        if (!Object.hasOwn(api, op)) throw new Error(`Unknown operation: ${op}`);
+        return { result: (await api[op](args || {})) ?? null };
+      } catch (e) { return { error: (e && e.message) || String(e) }; }
+    });
+    // What chrome-app.js injects in window mode
+    await context.addInitScript(() => {
+      if (window.chromeApp) return;
+      const listeners = new Map();
+      window.chromeApp = {
+        call(op, args = {}) {
+          return window.__mvCall(op, args).then((r) => {
+            if (r.error != null) throw new Error(r.error);
+            return r.result;
+          });
+        },
+        post(op, args = {}) { window.__mvCall(op, args); },
+        on(name, fn) {
+          if (!listeners.has(name)) listeners.set(name, new Set());
+          listeners.get(name).add(fn);
+          return () => listeners.get(name).delete(fn);
+        },
+        _event(name, data) { for (const fn of listeners.get(name) || []) fn(data); },
+      };
     });
     await use(context);
-    await context.close();
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
-  },
-  page: async ({ context }, use) => {
-    await use(context.pages()[0] || await context.newPage());
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   },
 });
 
@@ -59,17 +82,24 @@ const errorLogs = new WeakMap();   // page -> [{ text, url }]
 
 // Errors that are expected in every test and say nothing about the app.
 const ALWAYS_IGNORED = [
-  // GET /api/config exists only on the project's own server.js; a plain static
-  // server answers 404, which the app must tolerate.
-  (e) => /Failed to load resource/.test(e.text) && /\/api\/config(\?|$)/.test(e.url),
+  // DOMPurify (and Mermaid, which uses it) parses a document's HTML to clean
+  // it; when that HTML has an inline event handler (onclick=...), Chrome
+  // reports that the page's Content Security Policy blocked the handler, even
+  // though it is removed and never runs. That report is the CSP working, not
+  // an app error. (The suite before the port did not see these reports; it
+  // ran in persistent browser contexts. Why that hid them is not known.)
+  (e) => /^Executing inline event handler violates the following Content Security Policy/.test(e.text)
+    && /\/vendor\/(dompurify|mermaid)\//.test(e.url),
 ];
 
 /**
  * Loads the app and waits until its scripts have run.
+ * `query` is the page's query string as launch writes it, e.g.
+ * '?devtools' or '?file=/abs/a.md'.
  * Starts recording uncaught exceptions and console errors; read them with
  * appErrors(page).
  */
-async function openApp(page) {
+async function openApp(page, query = '') {
   if (!errorLogs.has(page)) {
     const log = [];
     errorLogs.set(page, log);
@@ -78,11 +108,12 @@ async function openApp(page) {
       if (msg.type() === 'error') log.push({ text: msg.text(), url: msg.location().url || '' });
     });
   }
-  await page.goto('/');
-  // app.js is the last script and declares openHandles at top level; the
+  await page.goto(`${ORIGIN}/${query}`);
+  // app.js is the last script and declares openPaths at top level; the
   // vendored libraries it needs are loaded before it.
-  await page.waitForFunction(() => typeof openHandles === 'function'
+  await page.waitForFunction(() => typeof openPaths === 'function'
     && [typeof marked, typeof DOMPurify, typeof hljs, typeof katex].every((t) => t !== 'undefined'));
+  await page.evaluate(() => started);
 }
 
 /**
@@ -101,25 +132,25 @@ function appErrors(page, ignore = []) {
 
 /* ---------- files ---------- */
 
+/** The test's folder of files: { root, dir, recentFile, api }. */
+function work(page) { return workDirs.get(page.context()); }
+
+/** Absolute path of a file in the test's folder. */
+function filePath(page, name) { return path.join(work(page).dir, name); }
+
 /**
- * Creates or overwrites a file "on disk" (the origin private file system).
- * The app does not notice by itself; use File > Reload.
+ * Creates or overwrites a file on disk (in the test's folder). `name` may
+ * contain folders. The app does not notice by itself; use File > Reload.
  */
 async function writeFile(page, name, content) {
-  await page.evaluate(async ([name, content]) => {
-    const dir = await navigator.storage.getDirectory();
-    const handle = await dir.getFileHandle(name, { create: true });
-    const w = await handle.createWritable();
-    await w.write(content);
-    await w.close();
-  }, [name, content]);
+  const p = filePath(page, name);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
 }
 
-/** Deletes a file "on disk", e.g. to test a file that vanished. */
+/** Deletes a file on disk, e.g. to test a file that vanished. */
 async function removeFile(page, name) {
-  await page.evaluate(async (name) => {
-    await (await navigator.storage.getDirectory()).removeEntry(name);
-  }, name);
+  fs.rmSync(filePath(page, name), { force: true });
 }
 
 /**
@@ -127,22 +158,29 @@ async function removeFile(page, name) {
  * one document per file, in order, the first one showing.
  * `files` is an ordered list of { name, content }. Resolves when the visible
  * document has been rendered completely, Mermaid diagrams included
- * (openHandles() awaits the whole render).
+ * (openPaths() awaits the whole render).
  */
 async function openFiles(page, files) {
   for (const f of files) await writeFile(page, f.name, f.content);
-  await page.evaluate(async (names) => {
-    const dir = await navigator.storage.getDirectory();
-    const handles = [];
-    for (const name of names) handles.push(await dir.getFileHandle(name));
-    await openHandles(handles);
-  }, files.map((f) => f.name));
+  await page.evaluate((paths) => openPaths(paths), files.map((f) => filePath(page, f.name)));
   await waitForRendered(page);
 }
 
 /** Shorthand: open one document called doc.md with this Markdown. */
 async function openMarkdown(page, content, name = 'doc.md') {
   await openFiles(page, [{ name, content }]);
+}
+
+/**
+ * Makes File > Open… (and the `o` key) choose these files without showing
+ * the dialog: `names` are files in the test's folder, or null to cancel.
+ */
+async function stubOpenDialog(page, names) {
+  const paths = names && names.map((n) => filePath(page, n));
+  await page.evaluate((paths) => {
+    window.__openCalls = 0;
+    window.chooseFiles = async () => { window.__openCalls++; return paths; };
+  }, paths);
 }
 
 /* ---------- rendering ---------- */
@@ -281,7 +319,7 @@ async function clickRecentItem(page, name) {
 module.exports = {
   test, expect,
   openApp, appErrors,
-  writeFile, removeFile, openFiles, openMarkdown,
+  work, filePath, writeFile, removeFile, openFiles, openMarkdown, stubOpenDialog,
   view, waitForRendered, rerender, statusText,
   tabs, tab, shownFilename,
   openFileMenu, fileMenuItem, clickFileMenuItem, openRecentMenu, recentItems, clickRecentItem,

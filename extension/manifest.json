@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "markdown-viewer",
+  "description": "Opens web+mdview: links as Markdown Viewer tabs in this Chrome, using markdown-viewer's launch as a native messaging host.",
+  "version": "1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw9WhrFatkOegLOz6ZLRbNkBssDGdG+AW0RNQ64rSU1q2Uqq3zB6yjiqldL5PScYwO8JWXif2C0DW8s1bEE3OorYMdAOX4gN+GenvrpwQMhyjWOgUi2VwxNcvzOZIiVMNxTbf/7ZGfiqmcMmDmVXosilZGTmSfM6lOO+bJ2NvrzNFQV0DNdIR3Qpq5XPFVdUEStESg7HL+BJ46/ofmMJ3SHS4nFLSyx5bxYePL1O+pqcGkFxjEQAkzJt2i9bmU6d/gSn6kujN7GFB1HR/LcOeFDfvtv8yldPrE0cAWyYQVkqgBpzLONle141eBY0aq8Ubzvd3nUfvCt4a+OkPIkssUQIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "file:///*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "app/index.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ],
+      "extension_ids": [
+        "eplpknohkbedmgnfakaoiekcoolfalmb"
+      ]
+    }
+  ],
+  "icons": {
+    "192": "app/icons/icon-192.png",
+    "512": "app/icons/icon-512.png"
+  }
+}

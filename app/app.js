@@ -10,10 +10,9 @@ const fileMenu = document.getElementById('file-menu');
 const recentBtn = document.getElementById('recent-btn');
 const recentMenu = document.getElementById('recent-menu');
 const contextMenu = document.getElementById('context-menu');
-const installBtn = document.getElementById('install');
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
-const docs = [];            // open documents: { handle, name, source, scroll }
+const docs = [];            // open documents: { path, name, source, scroll }
 let active = -1;            // index into docs of the one being shown, -1 if none
 let renderSeq = 0;          // guards against overlapping async renders
 
@@ -140,6 +139,11 @@ function highlightCode(root) {
   }
 }
 
+// A link or image written relative to the document (or as file:), as
+// opposed to one with a scheme of its own (https:, mailto:, data:, ...).
+const isLocalRef = (href) => !/^[a-z][a-z0-9+.-]*:/i.test(href) || /^file:/i.test(href);
+const MARKDOWN_RE = /\.(md|markdown|mdown|mkd|mkdn|mdwn|mdtxt|mdtext)$/i;
+
 function fixLinks(root) {
   for (const a of root.querySelectorAll('a[href]')) {
     const href = a.getAttribute('href');
@@ -147,16 +151,50 @@ function fixLinks(root) {
     if (/^(https?:|mailto:)/i.test(href)) {
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
+    } else if (isLocalRef(href) && !href.startsWith('//') && MARKDOWN_RE.test(href.split(/[?#]/)[0])) {
+      // Another Markdown file next to this one: opens in a tab of the viewer.
+      a.classList.add('local-md');
+      a.title = href;
+    } else if (/^web\+[a-z]+:/i.test(href)) {
+      // A link for another of your apps (web+tedit:, ...): a tab of its own.
+      a.target = '_blank';
     } else {
-      // The app only holds a handle to one file, so it cannot follow links to
-      // neighbouring files.
+      // Only Markdown files open in the viewer; anything else local (a
+      // program, a folder, a PDF) is not followed.
       a.classList.add('unresolved');
-      a.title = `Relative link (${href}) cannot be followed from the viewer`;
+      a.title = `Only Markdown files open in the viewer (${href})`;
     }
   }
 }
 
-async function render(source, scroll = 0) {
+// Images with a local path are not loaded by the page itself (it cannot
+// reach your files): the sanitizer hook below moves such a src aside to
+// data-local-src, before any load can start, and loadLocalImages() then asks
+// node for the image and shows it as a data: URL.
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.nodeName !== 'IMG' || !node.hasAttribute('src')) return;
+  const src = node.getAttribute('src');
+  if (!src || src.startsWith('//') || !isLocalRef(src)) return;
+  node.setAttribute('data-local-src', src);
+  node.removeAttribute('src');
+});
+
+async function loadLocalImages(root, docPath, seq) {
+  const imgs = [...root.querySelectorAll('img[data-local-src]')];
+  await Promise.all(imgs.map(async (img) => {
+    const href = img.getAttribute('data-local-src');
+    try {
+      const { path } = await chromeApp.call('resolve', { from: docPath, href });
+      const { url } = await chromeApp.call('asset', { path });
+      if (seq === renderSeq) img.src = url;
+    } catch (err) {
+      img.classList.add('missing');
+      img.title = `${href}: ${err.message || err}`;
+    }
+  }));
+}
+
+async function render(source, scroll = 0, docPath = null) {
   const seq = ++renderSeq;
   const html = DOMPurify.sanitize(marked.parse(source), { FORBID_TAGS: ['style', 'form'] });
   const root = document.createElement('div');
@@ -172,7 +210,10 @@ async function render(source, scroll = 0) {
 
   view.replaceChildren(...root.childNodes);
   window.scrollTo(0, scroll);
-  await renderMermaid(view, seq);
+  await Promise.all([
+    renderMermaid(view, seq),
+    docPath ? loadLocalImages(view, docPath, seq) : null,
+  ]);
 }
 
 /* ---------- Documents and tabs ---------- */
@@ -185,7 +226,7 @@ function buildTab(doc, i) {
   tab.setAttribute('role', 'tab');
   tab.setAttribute('aria-selected', String(i === active));
   tab.tabIndex = 0;
-  tab.title = doc.name;
+  tab.title = doc.path;
   const label = document.createElement('span');
   label.textContent = doc.name;
   const close = document.createElement('button');
@@ -221,8 +262,9 @@ function showActive() {
     return Promise.resolve();
   }
   filenameEl.textContent = doc.name;
+  filenameEl.title = doc.path;
   document.title = doc.name;
-  return render(doc.source, doc.scroll);
+  return render(doc.source, doc.scroll, doc.path);
 }
 
 function saveScroll() {
@@ -235,25 +277,21 @@ function activate(i) {
   return showActive();
 }
 
-// Opens each handle in its own tab (re-reading it if it is already open) and
-// shows the first one.
-async function openHandles(handles) {
+// Opens each file (an absolute path) in its own tab, re-reading it if it is
+// already open, and shows the first one.
+async function openPaths(paths) {
   let first = -1;
   setStatus('');
-  for (const handle of handles) {
+  for (const p of paths) {
     try {
-      let i = -1;
-      for (let k = 0; k < docs.length && i < 0; k++) {
-        if (await handle.isSameEntry(docs[k].handle)) i = k;
-      }
-      const file = await handle.getFile();
-      const source = await file.text();
-      if (i < 0) i = docs.push({ handle, name: file.name, source, scroll: 0 }) - 1;
-      else docs[i].source = source;
-      await rememberRecent(handle, file.name);
+      const { path, name, text } = await chromeApp.call('read', { path: p });
+      let i = docs.findIndex((d) => d.path === path);
+      if (i < 0) i = docs.push({ path, name, source: text, scroll: 0 }) - 1;
+      else docs[i].source = text;
+      await rememberRecent(path);
       if (first < 0) first = i;
     } catch (err) {
-      setStatus(`Could not read ${handle.name}: ${err.message || err}`);
+      setStatus(`Could not read ${p.slice(p.lastIndexOf('/') + 1)}: ${err.message || err}`);
     }
   }
   if (first >= 0) await activate(first);
@@ -263,7 +301,7 @@ async function reloadActive() {
   const doc = docs[active];
   if (!doc) return;
   try {
-    doc.source = await (await doc.handle.getFile()).text();
+    doc.source = (await chromeApp.call('read', { path: doc.path })).text;
     setStatus('');
   } catch (err) {
     setStatus(`Could not read ${doc.name}: ${err.message || err}`);
@@ -289,79 +327,180 @@ function closeAll() {
 }
 
 async function pickFile() {
-  let handles;
+  let paths;
   try {
-    handles = await window.showOpenFilePicker({
-      multiple: true,
-      types: [{
-        description: 'Markdown',
-        accept: { 'text/markdown': ['.md', '.markdown', '.mdown', '.mkd'] },
-      }],
-    });
+    paths = await chooseFiles();
   } catch (err) {
-    if (err.name !== 'AbortError') setStatus(String(err.message || err));
+    setStatus(String(err.message || err));
     return;
   }
-  await openHandles(handles);
+  if (paths && paths.length) await openPaths(paths);
 }
 
-// Files arrive here when the installed app is started by the OS file handler
-// or by the markdown-viewer launcher (File Handling API): one tab per file.
-if ('launchQueue' in window) {
-  window.launchQueue.setConsumer((params) => {
-    if (params.files && params.files.length) openHandles([...params.files]);
-  });
+/* ---------- Open dialog ---------- */
+
+// The viewer's own file dialog. Chrome's file picker hands a page a file's
+// contents but not its path, and node needs the path (to read the file
+// again, and to find the images and files it links to).
+const openDialog = document.getElementById('open-dialog');
+const openPathInput = document.getElementById('open-path');
+const openList = document.getElementById('open-list');
+const openAll = document.getElementById('open-all');
+const openOk = document.getElementById('open-ok');
+const openError = document.getElementById('open-error');
+let openDir = null;          // the folder the dialog shows
+let lastOpenDir = null;      // where the dialog starts next time
+let openResolve = null;
+
+const joinPath = (dir, name) => (dir.endsWith('/') ? dir : dir + '/') + name;
+const dirOf = (p) => p.slice(0, p.lastIndexOf('/')) || '/';
+
+function selectedEntries() {
+  return [...openList.querySelectorAll('[aria-selected="true"]')];
 }
+
+// Open needs something chosen in the list, or a path typed other than the
+// folder shown.
+function updateOpenOk() {
+  const typed = openPathInput.value.trim();
+  openOk.disabled = !selectedEntries().length && (!typed || typed.replace(/\/+$/, '') === (openDir || '').replace(/\/+$/, ''));
+}
+
+async function showDir(dir) {
+  openError.textContent = '';
+  let listing;
+  try {
+    listing = await chromeApp.call('list', { dir, all: openAll.checked });
+  } catch (err) {
+    openError.textContent = String(err.message || err);
+    return false;
+  }
+  openDir = listing.dir;
+  openPathInput.value = openDir.endsWith('/') ? openDir : openDir + '/';
+  const rows = [];
+  if (listing.parent) rows.push({ name: '..', dir: true, path: listing.parent });
+  for (const e of listing.entries) rows.push({ ...e, path: joinPath(openDir, e.name) });
+  openList.replaceChildren(...rows.map((e) => {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    li.setAttribute('aria-selected', 'false');
+    li.dataset.path = e.path;
+    li.dataset.dir = e.dir ? '1' : '';
+    li.textContent = e.dir && e.name !== '..' ? `${e.name}/` : e.name;
+    li.className = e.dir ? 'is-dir' : 'is-file';
+    return li;
+  }));
+  if (!rows.length) {
+    const li = document.createElement('li');
+    li.className = 'none';
+    li.textContent = openAll.checked ? 'Empty folder' : 'No Markdown files here';
+    openList.append(li);
+  }
+  openList.scrollTop = 0;
+  updateOpenOk();
+  return true;
+}
+
+function finishOpen(paths) {
+  if (openDir) lastOpenDir = openDir;
+  const resolve = openResolve;
+  openResolve = null;
+  if (openDialog.open) openDialog.close();
+  if (resolve) resolve(paths);
+}
+
+// Resolves to the chosen files' paths, or null when cancelled.
+async function chooseFiles() {
+  if (openResolve) return null;
+  closeMenu();
+  closeContextMenu();
+  let start = lastOpenDir;
+  if (docs[active]) start = dirOf(docs[active].path);
+  if (!start) {
+    try { start = (await chromeApp.call('config')).home; } catch { start = '/'; }
+  }
+  const result = new Promise((resolve) => { openResolve = resolve; });
+  openDialog.showModal();
+  if (!(await showDir(start))) await showDir('/');
+  openList.focus();
+  return result;
+}
+
+async function confirmOpen() {
+  const chosen = selectedEntries();
+  if (chosen.length === 1 && chosen[0].dataset.dir) { await showDir(chosen[0].dataset.path); return; }
+  const files = chosen.filter((li) => !li.dataset.dir).map((li) => li.dataset.path);
+  if (files.length) { finishOpen(files); return; }
+  // Nothing chosen in the list: what was typed. A folder is shown, a file opened.
+  let typed = openPathInput.value.trim();
+  if (!typed) return;
+  if (!typed.startsWith('/')) typed = joinPath(openDir || '/', typed);
+  if (typed.endsWith('/') || !(await chromeApp.call('list', { dir: typed }).then(() => false, () => true))) {
+    await showDir(typed);
+    return;
+  }
+  finishOpen([typed]);
+}
+
+openList.addEventListener('click', (e) => {
+  const li = e.target.closest('li[role="option"]');
+  if (!li) return;
+  if (!(e.ctrlKey || e.shiftKey) || li.dataset.dir) {
+    for (const other of selectedEntries()) other.setAttribute('aria-selected', 'false');
+  }
+  li.setAttribute('aria-selected', String(!(e.ctrlKey && li.getAttribute('aria-selected') === 'true')));
+  updateOpenOk();
+});
+openList.addEventListener('dblclick', (e) => {
+  const li = e.target.closest('li[role="option"]');
+  if (!li) return;
+  if (li.dataset.dir) showDir(li.dataset.path);
+  else finishOpen([li.dataset.path]);
+});
+openList.addEventListener('keydown', (e) => {
+  const items = [...openList.querySelectorAll('li[role="option"]')];
+  if (!items.length) return;
+  let at = items.findIndex((li) => li.getAttribute('aria-selected') === 'true');
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    at = e.key === 'ArrowDown' ? Math.min(at + 1, items.length - 1) : Math.max(at - 1, 0);
+    for (const li of items) li.setAttribute('aria-selected', 'false');
+    items[at].setAttribute('aria-selected', 'true');
+    items[at].scrollIntoView({ block: 'nearest' });
+    updateOpenOk();
+    e.preventDefault();
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    confirmOpen();
+  }
+});
+openPathInput.addEventListener('input', () => {
+  for (const li of selectedEntries()) li.setAttribute('aria-selected', 'false');
+  updateOpenOk();
+});
+openPathInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); confirmOpen(); }
+});
+openAll.addEventListener('change', () => { if (openDir) showDir(openDir); });
+openOk.addEventListener('click', () => confirmOpen());
+document.getElementById('open-cancel').addEventListener('click', () => finishOpen(null));
+openDialog.addEventListener('close', () => { if (openResolve) finishOpen(null); });
 
 /* ---------- Recently viewed ---------- */
 
-// File handles can be stored in IndexedDB, which is what lets a file be opened
-// again later without the file picker.
-const RECENT_MAX = 10;
+// Kept by node in ~/.config/markdown-viewer/recent.json (api.js), so every
+// window and tab of the viewer shares one list.
+const getRecent = () => chromeApp.call('recentGet');
 
-function recentStore(mode, fn) {
-  return new Promise((resolve, reject) => {
-    const open = indexedDB.open('markdown-viewer', 1);
-    open.onupgradeneeded = () => open.result.createObjectStore('kv');
-    open.onerror = () => reject(open.error);
-    open.onsuccess = () => {
-      const db = open.result;
-      const tx = db.transaction('kv', mode);
-      const req = fn(tx.objectStore('kv'));
-      tx.oncomplete = () => { db.close(); resolve(req.result); };
-      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
-    };
-  });
-}
-const getRecent = async () => (await recentStore('readonly', (st) => st.get('recent'))) || [];
-const setRecent = (list) => recentStore('readwrite', (st) => st.put(list, 'recent'));
-
-async function rememberRecent(handle, name) {
+async function rememberRecent(path) {
   try {
-    const kept = [];
-    for (const entry of await getRecent()) {
-      if (!(await handle.isSameEntry(entry.handle))) kept.push(entry);
-    }
-    await setRecent([{ name, handle }, ...kept].slice(0, RECENT_MAX));
+    await chromeApp.call('recentAdd', { path });
   } catch (err) {
     console.warn('Could not update the recently viewed list', err);
   }
 }
 
-async function openRecent(handle) {
-  try {
-    // Permission to read a stored handle may have lapsed; asking again needs
-    // the user gesture this menu click provides.
-    if ((await handle.queryPermission({ mode: 'read' })) !== 'granted'
-        && (await handle.requestPermission({ mode: 'read' })) !== 'granted') {
-      setStatus('Permission to read the file was not granted');
-      return;
-    }
-  } catch (err) {
-    setStatus(`Could not read file: ${err.message || err}`);
-    return;
-  }
-  await openHandles([handle]);
+function openRecent(path) {
+  return openPaths([path]);
 }
 
 async function fillRecentMenu() {
@@ -369,7 +508,8 @@ async function fillRecentMenu() {
   try { list = await getRecent(); } catch (err) { console.warn(err); }
   const items = list.map((entry) => {
     const b = menuItem(entry.name);
-    b.addEventListener('click', () => { closeMenu(); openRecent(entry.handle); });
+    b.title = entry.path;
+    b.addEventListener('click', () => { closeMenu(); openRecent(entry.path); });
     return b;
   });
   if (!items.length) {
@@ -379,7 +519,10 @@ async function fillRecentMenu() {
   }
   const clear = menuItem('Clear');
   clear.disabled = !list.length;
-  clear.addEventListener('click', async () => { closeMenu(); await setRecent([]); });
+  clear.addEventListener('click', async () => {
+    closeMenu();
+    try { await chromeApp.call('recentClear'); } catch (err) { setStatus(String(err.message || err)); }
+  });
   recentMenu.replaceChildren(...items, document.createElement('hr'), clear);
 }
 
@@ -420,6 +563,11 @@ function closeMenu() {
 }
 
 function exitApp() {
+  if (window.top !== window) {
+    setStatus('The viewer is inside another page here; close it there');
+    return;
+  }
+  if (chromeApp.mode === 'tab') { chromeApp.closeTab(); return; }
   window.close();
   // Chrome refuses to close some windows from script (for example an ordinary
   // browser tab with history); say so instead of doing nothing.
@@ -488,7 +636,8 @@ function contextMenuItems(target) {
     // a.href would resolve #anchors and relative links against the app's own
     // URL, which says nothing about the document; copy those as written.
     const written = a.getAttribute('href');
-    const asWritten = written.startsWith('#') || a.classList.contains('unresolved');
+    const asWritten = written.startsWith('#') || a.classList.contains('unresolved')
+      || a.classList.contains('local-md');
     add('Copy Link Address', () => copyText(asWritten ? written : a.href));
   }
   if (items.length) items.push(document.createElement('hr'));
@@ -523,6 +672,7 @@ function closeContextMenu() {
 
 document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (openDialog.open) return;
   if (contextMenu.contains(e.target)) return;
   openContextMenu(e.target, e.clientX, e.clientY);
 });
@@ -592,8 +742,19 @@ function keyCombo(e) {
     + (e.shiftKey ? 'Shift+' : '') + (e.metaKey ? 'Meta+' : '') + key;
 }
 
+// Typing in a text field of the Open dialog: characters and the usual
+// editing keys, besides the keys allowed everywhere.
+const TEXT_FIELD_KEYS = new Set([
+  'Backspace', 'Delete', 'Shift+Home', 'Shift+End', 'Shift+ArrowLeft', 'Shift+ArrowRight',
+  'Ctrl+ArrowLeft', 'Ctrl+ArrowRight', 'Ctrl+Shift+ArrowLeft', 'Ctrl+Shift+ArrowRight',
+  'Ctrl+Backspace', 'Ctrl+Delete', 'Ctrl+v', 'Ctrl+x', 'Ctrl+z', 'Ctrl+Shift+z', 'Ctrl+y',
+]);
+const inTextField = (e) => e.target instanceof HTMLInputElement && e.target.type === 'text';
+
 function isAllowedKey(e) {
   if (MODIFIER_KEYS.has(e.key)) return true;
+  if (inTextField(e) && ((e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey)
+      || TEXT_FIELD_KEYS.has(keyCombo(e)))) return true;
   const combo = keyCombo(e);
   return ALLOWED_KEYS.has(combo) || (devtoolsEnabled && DEVTOOLS_KEYS.has(combo));
 }
@@ -604,17 +765,14 @@ window.addEventListener('keydown', (e) => {
   if (!isAllowedKey(e)) e.preventDefault();
 }, true);
 
-// The server says whether it was started in dev-tools mode. No answer (server
-// not running, or an older server) means no.
-fetch('/api/config', { cache: 'no-store' })
-  .then((res) => (res.ok ? res.json() : {}))
-  .then((config) => { devtoolsEnabled = config.devtools === true; })
-  .catch(() => {});
+// Whether launch was started with --devtools (or the link asked for
+// ?devtools) is decided at start; see "Starting" at the end.
 
 // F5 and Ctrl+R would reload the page, which forgets the open files; make them
 // re-read the current file instead.
 document.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
+  if (openDialog.open) { if (key === 'f5' || (key === 'r' && e.ctrlKey)) e.preventDefault(); return; }
   if (e.shiftKey || e.altKey || e.metaKey) return;
   if ((key === 'f5' && !e.ctrlKey) || (key === 'r' && e.ctrlKey)) {
     e.preventDefault();
@@ -625,6 +783,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   // Suppressed keys (for example Shift+ArrowDown) must not drive the menus.
   if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (openDialog.open) return;   // the dialog has keys of its own
   const inContext = !contextMenu.hidden;
   if (fileMenu.hidden && !inContext) {
     if (e.shiftKey) return;
@@ -649,6 +808,24 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 
+// A link to another Markdown file: open it in a tab (or switch to it), then
+// go to the #heading the link names, if any.
+async function openLinkedDoc(href) {
+  const doc = docs[active];
+  if (!doc) return;
+  let target;
+  try {
+    target = (await chromeApp.call('resolve', { from: doc.path, href })).path;
+  } catch (err) { setStatus(String(err.message || err)); return; }
+  await openPaths([target]);
+  const hash = href.includes('#') ? href.slice(href.indexOf('#') + 1) : '';
+  if (hash && docs[active] && docs[active].path === target) {
+    let id = hash;
+    try { id = decodeURIComponent(id); } catch { /* keep raw */ }
+    view.querySelector(`[id="${CSS.escape(id)}"]`)?.scrollIntoView();
+  }
+}
+
 view.addEventListener('click', (e) => {
   const a = e.target.closest('a[href]');
   if (!a) return;
@@ -660,6 +837,9 @@ view.addEventListener('click', (e) => {
     // Look inside the document first: a heading can share an id with the app's
     // own elements ("# View" becomes id="view").
     (view.querySelector(`[id="${CSS.escape(id)}"]`) || document.body).scrollIntoView();
+  } else if (a.classList.contains('local-md')) {
+    e.preventDefault();
+    openLinkedDoc(a.getAttribute('href'));
   } else if (a.classList.contains('unresolved')) {
     e.preventDefault();
     setStatus(a.title);
@@ -671,39 +851,28 @@ darkQuery.addEventListener('change', () => {
   if (docs[active]) { saveScroll(); showActive(); }
 });
 
-/* ---------- PWA plumbing ---------- */
+/* ---------- Starting ---------- */
 
-const standalone = window.matchMedia('(display-mode: standalone)').matches;
-if (!standalone) document.getElementById('install-hint').hidden = false;
-
-let installPrompt = null;
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  installPrompt = e;
-  installBtn.hidden = false;
-});
-installBtn.addEventListener('click', async () => {
-  if (!installPrompt) return;
-  installPrompt.prompt();
-  await installPrompt.userChoice;
-  installPrompt = null;
-  installBtn.hidden = true;
-});
-window.addEventListener('appinstalled', () => {
-  installBtn.hidden = true;
-  document.getElementById('install-hint').hidden = true;
-});
-
-// One connection, shared by every window of the app, that lets the server see
-// that a browser is still attached.
-try {
-  new SharedWorker('heartbeat.js');
-} catch (err) {
-  console.warn('Could not start the heartbeat', err);
+// What to show first. Window mode: the page's address says it,
+// ?file=/abs/a.md&file=/abs/b.md (&devtools), as launch wrote it. Tab mode:
+// the extension's chromeApp.startFiles() turns the link the tab was opened
+// for into the same (extension/app-shim.js). One tab per file, the first
+// one showing.
+function startFromQuery() {
+  const q = new URLSearchParams(location.search);
+  return Promise.resolve({ files: q.getAll('file').filter((f) => f.startsWith('/')), devtools: q.has('devtools') });
 }
 
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch((err) => {
-    console.warn('Service worker registration failed', err);
-  });
-}
+const started = (typeof chromeApp.startFiles === 'function' ? chromeApp.startFiles() : startFromQuery())
+  .then(async ({ files = [], devtools = false, error = null } = {}) => {
+    devtoolsEnabled = devtools === true;
+    if (files.length) await openPaths(files);
+    if (error) setStatus(error);
+  })
+  .catch((err) => setStatus(String(err.message || err)));
+
+// More files for this window or tab (from the workbench, or a test).
+chromeApp.on('open', (data) => {
+  if (data && Array.isArray(data.files)) openPaths(data.files);
+  else if (data && data.error) setStatus(data.error);
+});

@@ -2,6 +2,7 @@
 const {
   test, expect, openApp, appErrors, writeFile, openFiles, openMarkdown,
   view, rerender, statusText, tabs, tab, shownFilename, clickFileMenuItem,
+  removeFile, filePath,
 } = require('./helpers');
 
 test.beforeEach(async ({ page }) => { await openApp(page); });
@@ -44,21 +45,18 @@ const switchTo = (page, name) => rerender(page, () => mouseClick(page, tab(page,
  * { name, dir?, content?, deleted? }: `deleted` files are removed from disk
  * after their handle was taken, so reading them fails.
  */
+// Writes each file (spec.dir: in that subfolder; spec.deleted: removed again,
+// so it cannot be read) and opens all of them in one go, as one launch with
+// those files does.
 async function openHandleSpecs(page, specs) {
-  await page.evaluate(async (specs) => {
-    const root = await navigator.storage.getDirectory();
-    const handles = [];
-    for (const spec of specs) {
-      const dir = spec.dir ? await root.getDirectoryHandle(spec.dir, { create: true }) : root;
-      const handle = await dir.getFileHandle(spec.name, { create: true });
-      const w = await handle.createWritable();
-      await w.write(spec.content || '');
-      await w.close();
-      handles.push(handle);
-      if (spec.deleted) await dir.removeEntry(spec.name);
-    }
-    await openHandles(handles);
-  }, specs);
+  const paths = [];
+  for (const spec of specs) {
+    const name = spec.dir ? `${spec.dir}/${spec.name}` : spec.name;
+    await writeFile(page, name, spec.content || '');
+    if (spec.deleted) await removeFile(page, name);
+    paths.push(filePath(page, name));
+  }
+  await page.evaluate((paths) => openPaths(paths), paths);
 }
 
 test.describe('opening files', () => {
@@ -198,7 +196,8 @@ test.describe('opening files', () => {
     expect(await tabs(page)).toEqual({ names: ['a.md', odd], active: 'a.md' });
     await switchTo(page, odd);
     await expect(page).toHaveTitle(odd);
-    await expect(tab(page, odd)).toHaveAttribute('title', odd);
+    // The tooltip is the file's full path.
+    await expect(tab(page, odd)).toHaveAttribute('title', filePath(page, odd));
   });
 
   test('a file name that looks like HTML is shown as text on its tab', async ({ page }) => {
@@ -211,7 +210,7 @@ test.describe('opening files', () => {
 
 test.describe('opening files: what must not happen', () => {
   test('opening zero files changes nothing when no file is open', async ({ page }) => {
-    await page.evaluate(() => openHandles([]));
+    await page.evaluate(() => openPaths([]));
     await expect(tabBar(page)).toBeHidden();
     await expect(filename(page)).toHaveText('No file open');
     await expect(heading(page)).toHaveText('Markdown Viewer');
@@ -224,7 +223,7 @@ test.describe('opening files: what must not happen', () => {
     await switchTo(page, 'b.md');
     await switchTo(page, 'a.md');
     await scrollTo(page, 500);
-    await page.evaluate(() => openHandles([]));
+    await page.evaluate(() => openPaths([]));
     expect(await tabs(page)).toEqual({ names: ['a.md', 'b.md'], active: 'a.md' });
     await expect(heading(page)).toHaveText('Alpha');
     await expect(page).toHaveTitle('a.md');
@@ -605,7 +604,7 @@ test.describe('many tabs', () => {
   });
 
   test('very long file names do not make the page wider than the window', async ({ page }) => {
-    const longName = (n) => `${'a-very-long-file-name-'.repeat(8)}${n}.md`;
+    const longName = (n) => `${'a-very-long-file-name-'.repeat(8)}${n}.md`;   // under the 255-byte name limit
     await openFiles(page, [doc(longName(1), 'One'), doc(longName(2), 'Two'), doc(longName(3), 'Three')]);
     expect((await tabs(page)).names).toEqual([longName(1), longName(2), longName(3)]);
     const m = await page.evaluate(() => ({
@@ -613,12 +612,12 @@ test.describe('many tabs', () => {
       windowWidth: document.documentElement.clientWidth,
     }));
     expect(m.pageWidth).toBeLessThanOrEqual(m.windowWidth);
-    // The full name is still available as a tooltip.
-    await expect(tabBar(page).getByRole('tab').first()).toHaveAttribute('title', longName(1));
+    // The full name is still available as a tooltip (the file's full path).
+    await expect(tabBar(page).getByRole('tab').first()).toHaveAttribute('title', filePath(page, longName(1)));
   });
 
   test('a single file with a very long name does not make the page wider than the window', async ({ page }) => {
-    const name = `${'a-very-long-file-name-'.repeat(12)}.md`;
+    const name = `${'a-very-long-file-name-'.repeat(11)}.md`;   // 245 bytes: under the 255-byte name limit
     await openMarkdown(page, '# Long name', name);
     expect(await shownFilename(page)).toBe(name);
     const m = await page.evaluate(() => ({

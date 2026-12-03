@@ -1,0 +1,618 @@
+#!/usr/bin/node
+'use strict';
+// markdown-viewer launcher: views Markdown files (GitHub Flavored Markdown,
+// code highlighting, KaTeX math, Mermaid diagrams) in Chrome, driven by
+// node. No HTTP server, no TCP port, no npm dependencies at run time.
+//
+//   ./launch [--devtools] [FILE...]    View the files in a Chrome app window,
+//                                      one tab per file, the first showing.
+//                                      Without FILE, an empty viewer.
+//                                      --devtools lets the dev-tools keys
+//                                      (F12, Ctrl+Shift+I, ...) through.
+//   ./launch --url URL [--base DIR]    Open what a web+mdview: link names
+//                                      (this is what the link handler runs):
+//                                        web+mdview:///abs/path/notes.md
+//                                        web+mdview:rel/path/notes.md  (relative
+//                                          to --base, default: the directory
+//                                          that contains this checkout)
+//                                        ...?window  a separate window, even
+//                                          when the extension is installed
+//                                        ...?devtools  as --devtools
+//   ./launch --open-with FILE...       What the desktop's "Open With" entry
+//                                      runs: each file as a tab in Chrome if
+//                                      the extension is listening, else all
+//                                      of them in one window.
+//   ./launch --install-url-handler [BASE]
+//                                      Register this checkout as the desktop's
+//                                      handler for web+mdview: links (a
+//                                      .desktop file in
+//                                      ~/.local/share/applications, a small
+//                                      script in ~/.local/bin and a line in
+//                                      ~/.config/mimeapps.list), for links
+//                                      clicked outside Chrome; also adds
+//                                      "Markdown Viewer" to the file manager's
+//                                      Open With menu for Markdown files.
+//                                      BASE is what relative links are
+//                                      relative to (default: the directory
+//                                      that contains this checkout).
+//   ./launch --uninstall-url-handler   Undo that.
+//   ./launch --install-extension       Set up opening web+mdview: links as
+//                                      tabs in your everyday Chrome: copies the
+//                                      app into extension/app/, writes
+//                                      Chrome's native messaging host file (no
+//                                      root), then tells you how to load
+//                                      extension/ once with "Load unpacked".
+//   ./launch --uninstall-extension     Undo that (remove the extension in
+//                                      chrome://extensions yourself).
+//
+// Tab or window: once the extension is installed and Chrome is running, a
+// link opens as a tab in Chrome; add ?window to the link for a separate
+// window instead. Without the extension, links open a separate window.
+//
+// One window-mode instance runs at a time: a second launch (or link) hands
+// its files to the running one over a Unix socket in $XDG_RUNTIME_DIR, which
+// opens another window for them. It exits when its last window closes.
+//
+// node drives Chrome over the DevTools protocol through a pipe (see
+// chrome-app.js); the page's questions (read this file, list that folder)
+// are answered by api.js. No TCP port is opened. Chrome: the first of
+// google-chrome, google-chrome-stable, chromium, chromium-browser on PATH, or
+// $CHROME_APP_BROWSER. Uses only node's built-in modules.
+
+const fs   = require('fs');
+const os   = require('os');
+const net  = require('net');
+const path = require('path');
+
+const HERE = path.dirname(fs.realpathSync(__filename));   // works through a symlink
+const { makeApi } = require(path.join(HERE, 'api.js'));
+
+const NAME        = 'markdown-viewer';
+const SCHEME      = 'web+mdview';          // web+ schemes: lowercase letters only (HTML spec)
+const ORIGIN      = 'http://markdown-viewer.localhost';
+const SCHEME_RE   = /^web\+mdview:(.*)$/i;
+const WINDOW_RE   = /[?&]window(=|&|#|$)/;
+const DEVTOOLS_RE = /[?&]devtools(=|&|#|$)/;
+const APP_DIR     = path.join(HERE, 'app');
+
+function die(msg) { console.error(`❌  ${msg}`); process.exit(1); }
+
+// ── Options ──────────────────────────────────────────────────────────────────
+function parseArgs(argv) {
+  const o = { files: [], url: null, base: null, devtools: false, openWith: false,
+              install: false, uninstall: false, installExt: false, uninstallExt: false };
+  const value = (i, name) => { if (i >= argv.length) die(`${name} needs a value`); return argv[i]; };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--url') o.url = value(++i, a);
+    else if (a === '--base') o.base = value(++i, a);
+    else if (a === '--devtools') o.devtools = true;
+    else if (a === '--open-with') o.openWith = true;
+    else if (a === '--install-url-handler') o.install = true;
+    else if (a === '--uninstall-url-handler') o.uninstall = true;
+    else if (a === '--install-extension') o.installExt = true;
+    else if (a === '--uninstall-extension') o.uninstallExt = true;
+    else if (a === '-h' || a === '--help') { printHelp(); process.exit(0); }
+    else if (a === '--') { o.files.push(...argv.slice(i + 1)); break; }
+    else if (a.startsWith('-')) die(`Unknown option: ${a} (see --help)`);
+    else o.files.push(a);
+  }
+  return o;
+}
+
+function printHelp() {
+  // The comment block at the top of this file is the help text
+  const body = [];
+  for (const line of fs.readFileSync(__filename, 'utf8').split('\n').slice(2)) {
+    if (!line.startsWith('//')) break;
+    body.push(line.replace(/^\/\/ ?/, ''));
+  }
+  console.log(body.join('\n'));
+}
+
+// ── What to open ─────────────────────────────────────────────────────────────
+// A file's absolute path, with symbolic links followed. The file must exist.
+function fileOf(p) {
+  const st = fs.statSync(p, { throwIfNoEntry: false });
+  if (!st) throw new Error(`No such file: ${p}`);
+  if (st.isDirectory()) throw new Error(`Is a folder, not a file: ${p}`);
+  if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+  return fs.realpathSync(p);
+}
+
+// web+mdview:///abs/path → /abs/path; web+mdview:rel/path (or
+// web+mdview://rel/path) → resolved against base. Percent-decoded; the
+// query (?window) and fragment are not part of the path.
+function pathFromLink(link, base) {
+  const m = SCHEME_RE.exec(link);
+  if (!m) throw new Error(`Not a ${SCHEME}: link: ${link}`);
+  let rest = m[1].split(/[?#]/)[0];
+  if (rest.startsWith('//')) rest = rest.slice(2);
+  let p;
+  try { p = decodeURIComponent(rest); } catch { throw new Error(`Badly encoded link: ${link}`); }
+  if (!p) throw new Error(`The link names no file: ${link}`);
+  return path.resolve(base, p);
+}
+
+const fileOfLink = (link, base) => fileOf(pathFromLink(link, base));
+
+// A file as a web+mdview:/// link, each segment percent-encoded (so names
+// with ?, # or % survive)
+const linkFor = (file, extra = '') => `${SCHEME}://` + file.split('/').map(encodeURIComponent).join('/') + extra;
+
+// The page's query string for some files
+function queryFor(files, devtools) {
+  const q = files.map(f => 'file=' + encodeURIComponent(f).replace(/%2F/g, '/'));
+  if (devtools) q.push('devtools');
+  return q.length ? '?' + q.join('&') : '';
+}
+
+// ── The page, and the files it loads ─────────────────────────────────────────
+// What the app is made of: everything in app/ (window mode serves it; tab
+// mode copies it into extension/app/).
+const TYPES = {
+  '.html':  'text/html; charset=utf-8',
+  '.js':    'text/javascript; charset=utf-8',
+  '.css':   'text/css; charset=utf-8',
+  '.svg':   'image/svg+xml',
+  '.png':   'image/png',
+  '.woff2': 'font/woff2',
+};
+
+function isAsset(rel) {
+  if (rel.split('/').some(s => s === '' || s === '.' || s === '..')) return false;
+  if (!Object.hasOwn(TYPES, path.extname(rel))) return false;
+  return fs.statSync(path.join(APP_DIR, rel), { throwIfNoEntry: false })?.isFile() === true;
+}
+
+// Window mode: node answers every request to ORIGIN (chrome-app.js)
+async function serve(url) {
+  const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+  if (!isAsset(rel)) return null;
+  return {
+    headers: { 'Content-Type': TYPES[path.extname(rel)], 'X-Content-Type-Options': 'nosniff' },
+    body: await fs.promises.readFile(path.join(APP_DIR, rel)),
+  };
+}
+
+// ── Desktop links (outside Chrome) and the Open With entry ───────────────────
+// Quote for a POSIX shell: 'it'\''s'
+function shQuote(a) { return "'" + a.replace(/'/g, "'\\''") + "'"; }
+
+const APPS_DIR = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'applications');
+const DESKTOP  = `${NAME}-url-handler.desktop`;
+const OPENWITH = `${NAME}.desktop`;
+// The .desktop files run these small scripts rather than launch itself: some
+// xdg-open versions split Exec= at spaces and ignore its quoting, and this
+// checkout's path may contain spaces.
+const BIN_DIR  = path.join(os.homedir(), '.local', 'bin');
+const WRAPPER  = path.join(BIN_DIR, `${NAME}-url-handler`);
+const OPENWITH_WRAPPER = path.join(BIN_DIR, `${NAME}-open-with`);
+const MIMEAPPS = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'mimeapps.list');
+const MIME_KEY = `x-scheme-handler/${SCHEME}`;
+// Markdown's registered type is text/markdown (RFC 7763); shared-mime-info
+// also knows text/x-markdown.
+const MARKDOWN_TYPES = ['text/markdown', 'text/x-markdown'];
+
+function run(cmd, args) {
+  const r = require('child_process').spawnSync(cmd, args, { stdio: 'inherit' });
+  return !r.error && r.status === 0;
+}
+
+function installUrlHandler(base) {
+  if (/[\s"'\\$`%]/.test(BIN_DIR)) die(`Your home directory's path has characters a .desktop Exec= line cannot hold: ${BIN_DIR}`);
+  fs.mkdirSync(APPS_DIR, { recursive: true });
+  fs.mkdirSync(BIN_DIR, { recursive: true });
+  const launch = shQuote(path.join(HERE, 'launch'));
+  fs.writeFileSync(WRAPPER, [
+    '#!/bin/sh',
+    `# Written by ${NAME}/launch --install-url-handler`,
+    `exec ${launch} --base ${shQuote(base)} --url "$1"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  fs.writeFileSync(OPENWITH_WRAPPER, [
+    '#!/bin/sh',
+    `# Written by ${NAME}/launch --install-url-handler`,
+    `exec ${launch} --open-with -- "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  fs.writeFileSync(path.join(APPS_DIR, DESKTOP), [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Name=Markdown Viewer (link handler)',
+    `Exec=${WRAPPER} %u`,
+    `MimeType=${MIME_KEY};`,
+    'NoDisplay=true',
+    'Terminal=false',
+    '',
+  ].join('\n'));
+  // Listed for Markdown files in the file manager's Open With menu; not made
+  // the default for them (that stays your choice, in the file manager).
+  // https://specifications.freedesktop.org/desktop-entry-spec/latest/
+  fs.writeFileSync(path.join(APPS_DIR, OPENWITH), [
+    '[Desktop Entry]',
+    'Type=Application',
+    'Name=Markdown Viewer',
+    'Comment=View Markdown files in Chrome',
+    `Exec=${OPENWITH_WRAPPER} %F`,
+    `MimeType=${MARKDOWN_TYPES.join(';')};`,
+    'Icon=text-markdown',
+    'Categories=Utility;Viewer;',
+    'Terminal=false',
+    '',
+  ].join('\n'));
+  run('update-desktop-database', [APPS_DIR]);     // optional; refreshes the cache
+  setMimeappsDefault();
+  console.log(`✔  ${SCHEME}: links now run ${path.join(HERE, 'launch')}`);
+  console.log(`   Relative links are relative to ${base}`);
+  console.log(`✔  "Markdown Viewer" is in the Open With menu for Markdown files`);
+  console.log(`   Try: printf '# Hello\\n' > /tmp/hello.md; xdg-open '${SCHEME}:///tmp/hello.md'`);
+}
+
+// Make our .desktop file the default for web+mdview: links in
+// $XDG_CONFIG_HOME/mimeapps.list, [Default Applications]: what `xdg-mime
+// default` does, written directly (xdg-utils' xdg-mime calls qtpaths on KDE,
+// which on Plasma 6 without Qt 5 tools prints a confusing warning).
+// https://specifications.freedesktop.org/mime-apps-spec/latest/
+function setMimeappsDefault() {
+  const entry = `${MIME_KEY}=${DESKTOP}`;
+  let lines = [];
+  try { lines = fs.readFileSync(MIMEAPPS, 'utf8').split('\n'); } catch {}
+  let section = null, inserted = false;
+  const out = [];
+  const trimEnd = () => { while (out.length && out[out.length - 1].trim() === '') out.pop(); };
+  for (const line of lines) {
+    const head = /^\s*\[(.*)\]\s*$/.exec(line);
+    if (head) {
+      if (section === 'Default Applications' && !inserted) { trimEnd(); out.push(entry, ''); inserted = true; }
+      section = head[1];
+    } else if (section === 'Default Applications' && line.trim().startsWith(`${MIME_KEY}=`)) {
+      continue;   // replaced
+    }
+    out.push(line);
+  }
+  if (!inserted) {
+    trimEnd();
+    if (section !== 'Default Applications') { if (out.length) out.push(''); out.push('[Default Applications]'); }
+    out.push(entry, '');
+  }
+  fs.mkdirSync(path.dirname(MIMEAPPS), { recursive: true });
+  fs.writeFileSync(MIMEAPPS, out.join('\n'));
+}
+
+// Remove mentions of our .desktop files from the mimeapps.list files we, or
+// the file manager, may have written. Other lines stay untouched.
+function removeMimeappsEntries() {
+  const ours = new Set([DESKTOP, OPENWITH]);
+  const changed = [];
+  for (const f of [MIMEAPPS, path.join(APPS_DIR, 'mimeapps.list')]) {
+    let text;
+    try { text = fs.readFileSync(f, 'utf8'); } catch { continue; }
+    const kept = [];
+    for (const line of text.split('\n')) {
+      const m = /^\s*([^=\s]+)\s*=(.*)$/.exec(line);
+      if (!m || !/^(x-scheme-handler\/|text\/)/.test(m[1])) { kept.push(line); continue; }
+      const all = m[2].split(';').map(d => d.trim()).filter(Boolean);
+      const others = all.filter(d => !ours.has(d));
+      if (others.length === all.length) kept.push(line);
+      else if (others.length) kept.push(`${m[1]}=${others.join(';')};`);
+    }
+    if (kept.join('\n') !== text) { fs.writeFileSync(f, kept.join('\n')); changed.push(f); }
+  }
+  return changed;
+}
+
+function uninstallUrlHandler() {
+  const removed = [];
+  for (const f of [path.join(APPS_DIR, DESKTOP), path.join(APPS_DIR, OPENWITH), WRAPPER, OPENWITH_WRAPPER]) {
+    try { fs.rmSync(f); removed.push(f); } catch {}
+  }
+  const edited = removeMimeappsEntries();
+  run('update-desktop-database', [APPS_DIR]);
+  for (const f of removed) console.log(`✔  Removed ${f}`);
+  for (const f of edited)  console.log(`✔  Removed our entries from ${f}`);
+  if (!removed.length && !edited.length) console.log('Nothing to remove: the link handler was not installed.');
+}
+
+// ── One instance: hand files to the running one ─────────────────────────────
+const RUNTIME   = process.env.XDG_RUNTIME_DIR || os.tmpdir();
+const SOCK      = path.join(RUNTIME, `${NAME}-${process.getuid()}.sock`);
+const TABS_SOCK = path.join(RUNTIME, `${NAME}-tabs-${process.getuid()}.sock`);
+
+// Send one JSON line to a socket; resolves true if the other end answers ok
+function handOff(sock, msg) {
+  return new Promise(resolve => {
+    const c = net.connect(sock);
+    let answer = '';
+    c.setTimeout(10000, () => { c.destroy(); resolve(false); });
+    c.on('connect', () => c.write(JSON.stringify(msg) + '\n'));
+    c.on('data', d => { answer += d; });
+    c.on('end', () => resolve(answer.trim() === 'ok'));
+    c.on('error', () => resolve(false));
+  });
+}
+
+// Start another launch for some files, in a separate window, detached
+function spawnWindow(files, devtools) {
+  require('child_process').spawn(process.execPath,
+    [path.join(HERE, 'launch'), ...(devtools ? ['--devtools'] : []), '--', ...files],
+    { detached: true, stdio: 'ignore' }).unref();
+}
+
+// ── Tabs in your everyday Chrome (extension/ + native messaging) ─────────────
+// The extension (extension/) runs launch as its native messaging host. Its
+// background worker keeps one host process as the "listener", which takes
+// links from launch --url over TABS_SOCK and passes them to the extension;
+// each viewer tab runs its own host process (role "api") for its reading.
+const EXT_DIR   = path.join(HERE, 'extension');
+const EXT_APP   = path.join(EXT_DIR, 'app');
+const HOST_NAME = 'pflagerd_markdown_viewer';
+// Where Chrome and Chromium look for per-user host files on Linux
+// https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location
+const CONFIG = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+const HOST_DIRS = [
+  path.join(CONFIG, 'google-chrome', 'NativeMessagingHosts'),
+  path.join(CONFIG, 'chromium', 'NativeMessagingHosts'),
+];
+
+// The extension's ID follows from the public key in its manifest: the first
+// 32 hex digits of the key's SHA-256, written with the letters a–p.
+function extensionId() {
+  const key = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8')).key;
+  const hex = require('crypto').createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex');
+  return [...hex.slice(0, 32)].map(h => String.fromCharCode(97 + parseInt(h, 16))).join('');
+}
+
+// Copy the app into extension/app/: an extension's pages can load only
+// files inside the extension's own directory. index.html gets app-shim.js
+// (window.chromeApp for tab mode) as its first script.
+function writeExtensionApp() {
+  fs.rmSync(EXT_APP, { recursive: true, force: true });
+  fs.cpSync(APP_DIR, EXT_APP, { recursive: true });
+  fs.copyFileSync(path.join(EXT_DIR, 'app-shim.js'), path.join(EXT_APP, 'app-shim.js'));
+  const index = path.join(EXT_APP, 'index.html');
+  const html = fs.readFileSync(index, 'utf8');
+  const i = html.search(/<script[\s>]/i);
+  if (i === -1) die('index.html has no <script>');
+  fs.writeFileSync(index, html.slice(0, i) + '<script src="app-shim.js"></script>\n' + html.slice(i));
+}
+
+function installExtension() {
+  writeExtensionApp();
+  const id = extensionId();
+  const manifest = JSON.stringify({
+    name: HOST_NAME,
+    description: `${NAME} (opens ${SCHEME}: links as tabs)`,
+    path: path.join(HERE, 'launch'),
+    type: 'stdio',
+    allowed_origins: [`chrome-extension://${id}/`],
+  }, null, 2) + '\n';
+  const written = [];
+  for (const dir of HOST_DIRS) {
+    // Chromium's only if Chromium has been used; Chrome's always
+    if (dir.includes('chromium') && !fs.existsSync(path.dirname(dir))) continue;
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, `${HOST_NAME}.json`);
+    fs.writeFileSync(f, manifest);
+    written.push(f);
+  }
+  console.log('✔  Wrote ' + [EXT_APP + '/', ...written].join('\n   and '));
+  console.log('');
+  console.log('Once, in Chrome:');
+  console.log('  1. Open chrome://extensions');
+  console.log('  2. Turn on "Developer mode" (top right)');
+  console.log('  3. Click "Load unpacked" and choose');
+  console.log(`       ${EXT_DIR}`);
+  console.log(`  The extension's ID should be ${id}.`);
+  console.log('  4. Optional, for links in file:// pages: in its Details, turn on "Allow access to file URLs".');
+  console.log('');
+  console.log('After changing anything in app/ or pulling a new version, run --install-extension again and');
+  console.log('reload the extension.');
+}
+
+function uninstallExtension() {
+  for (const dir of HOST_DIRS) {
+    const f = path.join(dir, `${HOST_NAME}.json`);
+    try { fs.rmSync(f); console.log(`✔  Removed ${f}`); } catch {}
+  }
+  fs.rmSync(EXT_APP, { recursive: true, force: true });
+  console.log(`Now remove "${NAME}" in chrome://extensions.`);
+}
+
+// Long answers: Chrome takes at most 1 MB in one message from a native host
+// (https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-protocol).
+// An answer longer than that (a big Markdown file, an image) goes as
+// pieces, { id, piece } ..., then { id, error: null, pieces: true };
+// extension/app-shim.js puts them together.
+const PIECE_CHARS = 128 * 1024;   // ≤ 6 bytes a character once in JSON: under 1 MB
+function sendAnswer(host, id, error, result) {
+  const whole = { id, error, result: result ?? null };
+  if (Buffer.byteLength(JSON.stringify(whole)) < 900 * 1024) return host.send(whole);
+  const text = JSON.stringify(result ?? null);
+  for (let i = 0; i < text.length; i += PIECE_CHARS) host.send({ id, piece: text.slice(i, i + PIECE_CHARS) });
+  host.send({ id, error: null, pieces: true });
+}
+
+// Chrome started this process as the extension's native messaging host
+function runNativeHost(defaultBase) {
+  const { nativeHost } = require(path.join(HERE, 'native-messaging.js'));
+  let role = null, ops = null, server = null;
+
+  const host = nativeHost({
+    onClose: () => {
+      if (server) { server.close(); try { fs.unlinkSync(TABS_SOCK); } catch {} }
+      process.exit(0);
+    },
+    onMessage: async msg => {
+      if (role === null) {
+        role = msg.role;
+        if (role === 'listener') return startListener();
+        if (role === 'api') return startApi(typeof msg.link === 'string' ? msg.link : '');
+        return process.exit(1);
+      }
+      if (role === 'listener' && typeof msg.window === 'string') {
+        // A link with ?window: a separate window, as from the desktop
+        try { spawnWindow([fileOfLink(msg.window, defaultBase)], DEVTOOLS_RE.test(msg.window)); }
+        catch (e) { console.error(e.message); }
+        return;
+      }
+      if (role === 'api' && typeof msg.op === 'string') {
+        let error = null, result = null;
+        try {
+          if (!Object.hasOwn(ops, msg.op)) throw new Error(`Unknown operation: ${msg.op}`);
+          result = await ops[msg.op](msg.args || {});
+        } catch (e) { error = (e && e.message) || String(e); }
+        if (msg.id) sendAnswer(host, msg.id, error, result);
+      }
+    },
+  });
+
+  // Pass links from launch --url to the extension
+  function startListener() {
+    server = net.createServer(c => {
+      let buf = '';
+      c.on('data', d => {
+        buf += d;
+        const nl = buf.indexOf('\n'); if (nl === -1) return;
+        let ok = false;
+        try { const { link } = JSON.parse(buf.slice(0, nl)); if (typeof link === 'string') { host.send({ link }); ok = true; } } catch {}
+        c.end(ok ? 'ok\n' : 'error\n');
+      });
+      c.on('error', () => {});
+    });
+    const listen = () => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(TABS_SOCK, () => { server.off('error', reject); resolve(); });
+    });
+    // A newer listener (another Chrome profile, or a restart) takes over
+    listen().catch(() => { try { fs.unlinkSync(TABS_SOCK); } catch {} return listen(); })
+      .catch(e => { console.error(`listener: ${e.message}`); process.exit(1); });
+  }
+
+  // One tab: turn its link (if any) into a full path, then answer its calls
+  function startApi(link) {
+    ops = makeApi();
+    const ready = { files: [], devtools: DEVTOOLS_RE.test(link), error: null };
+    if (link) {
+      try { ready.files.push(fileOfLink(link, defaultBase)); } catch (e) { ready.error = e.message; }
+    }
+    host.send({ ready });
+  }
+}
+
+// For the tests in tests/, which serve the page as window mode does
+module.exports = { serve, isAsset, pathFromLink, fileOfLink, linkFor, queryFor, sendAnswer, ORIGIN };
+
+// ── Main ─────────────────────────────────────────────────────────────────────
+if (require.main === module) (async () => {
+  const defaultBase = path.dirname(HERE);   // the directory that contains this checkout
+  if (require(path.join(HERE, 'native-messaging.js')).isNativeHostLaunch()) return runNativeHost(defaultBase);
+  const opt = parseArgs(process.argv.slice(2));
+
+  if (opt.installExt) return installExtension();
+  if (opt.uninstallExt) return uninstallExtension();
+  if (opt.uninstall) return uninstallUrlHandler();
+  if (opt.install) {
+    if (opt.files.length > 1) die('--install-url-handler takes one BASE folder');
+    const base = opt.files[0] ?? defaultBase;
+    if (!fs.statSync(base, { throwIfNoEntry: false })?.isDirectory()) die(`Not a directory: ${base}`);
+    return installUrlHandler(fs.realpathSync(base));
+  }
+
+  let files = [];
+  let devtools = opt.devtools;
+  try {
+    if (opt.url !== null) {
+      if (opt.files.length) throw new Error('--url takes no FILE arguments');
+      files = [fileOfLink(opt.url, opt.base ?? defaultBase)];
+      if (DEVTOOLS_RE.test(opt.url)) devtools = true;
+    } else {
+      files = opt.files.map(f => fileOf(path.resolve(f)));
+    }
+  } catch (e) {
+    // From a link or the file manager there is no terminal to read this;
+    // tell the desktop too
+    if (opt.url !== null || opt.openWith) run('notify-send', [NAME, e.message]);
+    die(e.message);
+  }
+
+  // A link without ?window, or Open With: tabs in Chrome, if the extension
+  // is listening
+  if ((opt.url !== null && !WINDOW_RE.test(opt.url)) || opt.openWith) {
+    const left = [];
+    for (const f of files) {
+      if (!(await handOff(TABS_SOCK, { link: linkFor(f, devtools ? '?devtools' : '') }))) left.push(f);
+      else console.log(`📄 Opened ${f} as a tab in Chrome`);
+    }
+    if (!left.length) return;
+    files = left;   // the rest: a separate window
+  }
+
+  // Already running? Hand over and stop here.
+  if (await handOff(SOCK, { open: files, devtools })) {
+    console.log(`📄 Opened ${files.length ? files.join(', ') : 'a window'} in the running ${NAME}`);
+    return;
+  }
+
+  // Chrome refuses DevTools control of its default profile (Chrome 136+);
+  // this one is ours alone, since only one instance runs.
+  const { ChromeApp } = require(path.join(HERE, 'chrome-app.js'));
+  const cache = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), NAME);
+  const app = new ChromeApp({
+    origin: ORIGIN,
+    profileDir: path.join(cache, 'chrome'),
+    handlers: makeApi(),
+    serve,
+    appWindows: true,      // Chrome --app windows: no tab strip, no address bar
+  });
+  app.on('error', e => die(`Chrome: ${e.message}`));
+  const openWindow = (fs_, dt) => app.open('/' + queryFor(fs_, dt), { width: 1000, height: 800 });
+
+  // Become the running instance: listen on SOCK. A socket file left by a
+  // crashed instance (nothing answers) is removed first.
+  const server = net.createServer(c => {
+    let buf = '';
+    c.on('data', async d => {
+      buf += d;
+      const nl = buf.indexOf('\n');
+      if (nl === -1) return;
+      let ok = false;
+      try {
+        const { open, devtools: dt } = JSON.parse(buf.slice(0, nl));
+        if (!Array.isArray(open) || !open.every(f => typeof f === 'string' && path.isAbsolute(f))) throw new Error('bad request');
+        console.log(`  open : ${open.join(', ') || '(empty window)'}`);
+        await openWindow(open, dt === true);
+        ok = true;
+      } catch (e) { console.error(`  open failed: ${e.message}`); }
+      c.end(ok ? 'ok\n' : 'error\n');
+    });
+    c.on('error', () => {});
+  });
+  const listen = () => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(SOCK, () => { server.off('error', reject); resolve(); });
+  });
+  try {
+    await listen();
+  } catch (e) {
+    if (e.code !== 'EADDRINUSE') die(e.message);
+    if (await handOff(SOCK, { open: files, devtools })) return;   // lost a race to another launch
+    try { fs.unlinkSync(SOCK); } catch {}
+    try { await listen(); } catch (e2) { die(`Cannot listen on ${SOCK}: ${e2.message}`); }
+  }
+
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    try { fs.unlinkSync(SOCK); } catch {}
+    await app.close();
+    process.exit(0);
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, stop);
+  app.on('idle', stop);    // the last window closed
+
+  console.log(`📄 ${NAME}: ${files.length ? files.join(', ') : '(empty window)'}`);
+  await openWindow(files, devtools);
+})().catch(e => die(e.stack || e.message));

@@ -8,7 +8,6 @@
 <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161b22" media="(prefers-color-scheme: dark)">
 <title>Markdown Viewer</title>
-<link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="vendor/highlight/github.min.css" media="(prefers-color-scheme: light)">
 <link rel="stylesheet" href="vendor/highlight/github-dark.min.css" media="(prefers-color-scheme: dark)">
@@ -37,18 +36,29 @@
   </nav>
   <span id="filename">No file open</span>
   <span id="status" role="status"></span>
-  <button id="install" type="button" hidden>Install</button>
   <div id="tabs" role="tablist" hidden></div>
 </header>
 <main id="view" class="markdown-body">
   <div id="empty">
     <h1>Markdown Viewer</h1>
-    <p>Open a file with <code>markdown-viewer FILE.md</code>, with your file manager's
-       <em>Open With</em> menu, or with <strong>File → Open…</strong> above.</p>
-    <p id="install-hint" hidden>The launcher and the <em>Open With</em> menu work only after this
-       app has been installed. Use the <strong>Install</strong> button above.</p>
+    <p>Open a file with <strong>File → Open…</strong> above, with <code>./launch FILE.md</code>,
+       with a <code>web+mdview:</code> link, or with your file manager's <em>Open With</em> menu.</p>
   </div>
 </main>
+<dialog id="open-dialog" aria-labelledby="open-title">
+  <div id="open-form">
+    <h2 id="open-title">Open</h2>
+    <input id="open-path" type="text" aria-label="Folder or file" spellcheck="false" autocomplete="off">
+    <ul id="open-list" role="listbox" aria-label="Files" aria-multiselectable="true" tabindex="0"></ul>
+    <p id="open-error" role="alert"></p>
+    <div class="buttons">
+      <label><input id="open-all" type="checkbox"> All files</label>
+      <span class="spacer"></span>
+      <button id="open-cancel" type="button">Cancel</button>
+      <button id="open-ok" type="button" disabled>Open</button>
+    </div>
+  </div>
+</dialog>
 <div id="context-menu" class="menu" role="menu" aria-label="Context" tabindex="-1" hidden></div>
 <script src="vendor/marked/marked.umd.js"></script>
 <script src="vendor/dompurify/purify.min.js"></script>

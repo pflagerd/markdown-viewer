@@ -1,9 +1,10 @@
 {
   "name": "markdown-viewer",
   "private": true,
-  "description": "Test tooling for the Markdown Viewer PWA. The app itself (app/) has no build step and no dependencies.",
+  "description": "Test tooling for markdown-viewer. The viewer itself (launch, api.js, app/, extension/) has no build step and no npm dependencies.",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "check": "node tests/check-launch.js"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0"

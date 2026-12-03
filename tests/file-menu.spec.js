@@ -2,8 +2,9 @@
 const {
   test, expect, openApp, appErrors, writeFile, removeFile, openFiles, openMarkdown,
   view, rerender, statusText, tabs, shownFilename,
-  openFileMenu, fileMenuItem, clickFileMenuItem, openRecentMenu,
+  openFileMenu, fileMenuItem, clickFileMenuItem, openRecentMenu, filePath, work,
 } = require('./helpers');
+const fs = require('fs');
 
 test.beforeEach(async ({ page }) => { await openApp(page); });
 
@@ -52,22 +53,23 @@ async function snapshot(page) {
 }
 
 /**
- * Replaces the native file picker, which a test cannot drive. `behaviour` is
- * { files: [names in the private file system] } or { reject: { name, message } }.
- * Every call is recorded in window.__pickerCalls.
+ * Replaces the app's Open dialog (chooseFiles()), so a test can say what the
+ * user picked. `behaviour` is { files: [names in the test's folder] },
+ * { cancel: true } or { reject: { message } } (the dialog failing). Every
+ * call is recorded in window.__pickerCalls. The dialog itself is tested
+ * further down, in "the Open dialog".
  */
 async function stubPicker(page, behaviour) {
-  await page.evaluate(async (b) => {
-    const dir = await navigator.storage.getDirectory();
-    const handles = [];
-    for (const name of b.files || []) handles.push(await dir.getFileHandle(name));
+  const paths = (behaviour.files || []).map((n) => filePath(page, n));
+  await page.evaluate(([b, paths]) => {
     window.__pickerCalls = [];
-    window.showOpenFilePicker = async (options) => {
-      window.__pickerCalls.push(options);
-      if (b.reject) throw new DOMException(b.reject.message, b.reject.name);
-      return handles;
+    window.chooseFiles = async () => {
+      window.__pickerCalls.push({});
+      if (b.reject) throw new Error(b.reject.message);
+      if (b.cancel) return null;
+      return paths;
     };
-  }, behaviour);
+  }, [behaviour, paths]);
 }
 const pickerCalls = (page) => page.evaluate(() => window.__pickerCalls);
 
@@ -443,7 +445,7 @@ test.describe('keyboard in the menu', () => {
 });
 
 test.describe('Open…', () => {
-  test('Open… asks the file picker for several Markdown files and opens what it returns as tabs', async ({ page }) => {
+  test('Open… asks the Open dialog for files and opens what it returns as tabs', async ({ page }) => {
     await writeFile(page, 'a.md', '# Alpha');
     await writeFile(page, 'b.md', '# Beta');
     await stubPicker(page, { files: ['a.md', 'b.md'] });
@@ -452,14 +454,7 @@ test.describe('Open…', () => {
     await expect(menu(page)).toBeHidden();
     expect(await tabs(page)).toEqual({ names: ['a.md', 'b.md'], active: 'a.md' });
 
-    const calls = await pickerCalls(page);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].multiple).toBe(true);
-    expect(calls[0].types).toHaveLength(1);
-    expect(calls[0].types[0].description).toMatch(/markdown/i);
-    const extensions = Object.values(calls[0].types[0].accept).flat();
-    expect(extensions).toEqual(expect.arrayContaining(['.md', '.markdown']));
-    expect(Object.keys(calls[0].types[0].accept)).toContain('text/markdown');
+    expect(await pickerCalls(page)).toHaveLength(1);
   });
 
   test('Open… with one file picked shows it without a tab bar', async ({ page }) => {
@@ -483,7 +478,7 @@ test.describe('Open…', () => {
   test('cancelling the file picker leaves the app unchanged and shows no message', async ({ page }) => {
     await openFiles(page, [doc('a.md', 'Alpha'), doc('b.md', 'Beta')]);
     const before = await snapshot(page);
-    await stubPicker(page, { reject: { name: 'AbortError', message: 'The user aborted a request.' } });
+    await stubPicker(page, { cancel: true });
     await clickFileMenuItem(page, 'Open…');
     await expect.poll(() => pickerCalls(page)).toHaveLength(1);
     await expect(menu(page)).toBeHidden();
@@ -492,7 +487,7 @@ test.describe('Open…', () => {
   });
 
   test('cancelling the file picker with no file open keeps the empty state and shows no message', async ({ page }) => {
-    await stubPicker(page, { reject: { name: 'AbortError', message: 'The user aborted a request.' } });
+    await stubPicker(page, { cancel: true });
     await clickFileMenuItem(page, 'Open…');
     await expect.poll(() => pickerCalls(page)).toHaveLength(1);
     expect(await statusText(page)).toBe('');
@@ -502,7 +497,7 @@ test.describe('Open…', () => {
 
   test('a file picker that fails is reported in the status area and the app keeps working', async ({ page }) => {
     await openMarkdown(page, '# Kept', 'kept.md');
-    await stubPicker(page, { reject: { name: 'SecurityError', message: 'Picker exploded for the test' } });
+    await stubPicker(page, { reject: { message: 'Picker exploded for the test' } });
     await clickFileMenuItem(page, 'Open…');
     await expect(page.locator('#status').first()).toHaveText(/Picker exploded for the test/);
     await expect(heading(page)).toHaveText('Kept');
@@ -709,11 +704,7 @@ test.describe('Close and Close All', () => {
     await openMarkdown(page, '# One', 'one.md');
     await clickFileMenuItem(page, 'Close');
     await expect(heading(page)).toHaveText('Markdown Viewer');
-    const onDisk = await page.evaluate(async () => {
-      const dir = await navigator.storage.getDirectory();
-      return (await (await dir.getFileHandle('one.md')).getFile()).text();
-    });
-    expect(onDisk).toBe('# One');
+    expect(fs.readFileSync(filePath(page, 'one.md'), 'utf8')).toBe('# One');
   });
 
   test('Close All closes every file and returns to the empty state', async ({ page }) => {
@@ -781,5 +772,134 @@ test.describe('Exit', () => {
     await page.keyboard.press('Escape');
     for (const key of ['r', 'x', 'q', 'Escape']) await page.keyboard.press(key);
     expect(await closeCalls(page)).toBe(0);
+  });
+});
+
+test.describe('the Open dialog', () => {
+  // The viewer's own dialog, against the test's folder of files.
+  const dialog = (page) => page.locator('#open-dialog');
+  const entries = (page) => dialog(page).locator('#open-list li').allTextContents();
+  const entry = (page, text) => dialog(page).locator('#open-list li').filter({ hasText: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) });
+
+  test.beforeEach(async ({ page }) => {
+    await writeFile(page, 'b.md', '# Beta');
+    await writeFile(page, 'a.md', '# Alpha');
+    await writeFile(page, 'notes.txt', 'not markdown');
+    await writeFile(page, 'sub/deep.markdown', '# Deep');
+    // The dialog starts in the folder of the file being shown
+    await openMarkdown(page, '# Start', 'start.md');
+  });
+
+  test('it starts in the folder of the file shown, listing folders first, then Markdown files only', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await expect(dialog(page)).toBeVisible();
+    await expect(page.locator('#open-path')).toHaveValue(work(page).dir + '/');
+    expect(await entries(page)).toEqual(['..', 'sub/', 'a.md', 'b.md', 'start.md']);
+    await expect(page.locator('#open-ok')).toBeDisabled();
+  });
+
+  test('"All files" lists the other files too', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await page.locator('#open-all').check();
+    await expect.poll(() => entries(page)).toEqual(['..', 'sub/', 'a.md', 'b.md', 'notes.txt', 'start.md']);
+  });
+
+  test('choosing a file and Open opens it as a new tab', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await entry(page, 'a.md').click();
+    await page.locator('#open-ok').click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(view(page).locator('h1')).toHaveText('Alpha');
+    expect(await tabs(page)).toEqual({ names: ['start.md', 'a.md'], active: 'a.md' });
+  });
+
+  test('Ctrl+click chooses several files, which open as tabs', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await entry(page, 'a.md').click();
+    await entry(page, 'b.md').click({ modifiers: ['Control'] });
+    await page.locator('#open-ok').click();
+    await expect(view(page).locator('h1')).toHaveText('Alpha');
+    expect((await tabs(page)).names).toEqual(['start.md', 'a.md', 'b.md']);
+  });
+
+  test('double-clicking a folder goes into it, and .. goes back up', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await entry(page, 'sub/').dblclick();
+    await expect(page.locator('#open-path')).toHaveValue(work(page).dir + '/sub/');
+    expect(await entries(page)).toEqual(['..', 'deep.markdown']);
+    await entry(page, '..').dblclick();
+    await expect(page.locator('#open-path')).toHaveValue(work(page).dir + '/');
+  });
+
+  test('double-clicking a file opens it', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await entry(page, 'sub/').dblclick();
+    await entry(page, 'deep.markdown').dblclick();
+    await expect(view(page).locator('h1')).toHaveText('Deep');
+  });
+
+  test('the arrow keys and Enter choose and open from the keyboard', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await expect(page.locator('#open-list')).toBeFocused();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown');   // .., sub/, a.md
+    await page.keyboard.press('Enter');
+    await expect(view(page).locator('h1')).toHaveText('Alpha');
+  });
+
+  test('a path typed in the field opens that file; typing works although the viewer blocks most keys', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    const field = page.locator('#open-path');
+    await field.click();
+    await field.press('End');
+    await page.keyboard.type('sub/deep.markdown');
+    await expect(field).toHaveValue(work(page).dir + '/sub/deep.markdown');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('n');
+    await page.keyboard.press('Enter');
+    await expect(view(page).locator('h1')).toHaveText('Deep');
+  });
+
+  test('a folder typed in the field is shown, not opened', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await page.locator('#open-path').fill(work(page).dir + '/sub');
+    await page.locator('#open-path').press('Enter');
+    await expect(page.locator('#open-path')).toHaveValue(work(page).dir + '/sub/');
+    await expect(dialog(page)).toBeVisible();
+  });
+
+  test('a folder that is not there is reported in the dialog', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await page.locator('#open-path').fill('/no/such/folder/');
+    await page.locator('#open-path').press('Enter');
+    await expect(page.locator('#open-error')).toHaveText(/No such folder/);
+    await expect(dialog(page)).toBeVisible();
+  });
+
+  test('Cancel and Escape close the dialog and change nothing', async ({ page }) => {
+    for (const how of ['cancel', 'escape']) {
+      await clickFileMenuItem(page, 'Open…');
+      await entry(page, 'a.md').click();
+      if (how === 'cancel') await page.locator('#open-cancel').click();
+      else await page.keyboard.press('Escape');
+      await expect(dialog(page)).toBeHidden();
+      await expect(view(page).locator('h1')).toHaveText('Start');
+      expect(await tabs(page)).toEqual({ names: [], active: null });
+    }
+  });
+
+  test('while the dialog is open, r and o do not reload or open again', async ({ page }) => {
+    await clickFileMenuItem(page, 'Open…');
+    await page.evaluate(() => { window.__reloads = 0; const r = window.reloadActive; window.reloadActive = (...a) => { window.__reloads++; return r(...a); }; });
+    await page.keyboard.press('r');
+    await page.keyboard.press('o');
+    await page.keyboard.press('F5');
+    expect(await page.evaluate(() => window.__reloads)).toBe(0);
+    await expect(dialog(page)).toBeVisible();
+  });
+
+  test('with no file shown it starts in your home folder', async ({ page }) => {
+    await clickFileMenuItem(page, 'Close');
+    await clickFileMenuItem(page, 'Open…');
+    await expect(page.locator('#open-path')).toHaveValue(require('os').homedir().replace(/\/?$/, '/'));
   });
 });

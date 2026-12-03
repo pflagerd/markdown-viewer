@@ -134,9 +134,9 @@ async function instrument(page) {
       combo: keyCombo(e), key: e.key, code: e.code, prevented: e.defaultPrevented,
     }));
     window.__picker = 0;
-    window.showOpenFilePicker = async () => {
+    window.chooseFiles = async () => {   // the Open dialog, cancelled
       window.__picker++;
-      throw new DOMException('cancelled by the test', 'AbortError');
+      return null;
     };
     window.__printed = 0;
     window.print = () => { window.__printed++; };   // Ctrl+P must not be able to hang a test
@@ -430,7 +430,7 @@ test.describe('designed-in keys', () => {
     await openTwoLongDocuments(page);
     const focus = () => page.evaluate(() => {
       const el = document.activeElement;
-      return el.getAttribute('aria-label') || el.title || el.textContent.trim();
+      return el.getAttribute('aria-label') || (el.querySelector('span') || el).textContent.trim();
     });
     const order = [];
     for (let i = 0; i < 5; i++) {
@@ -655,7 +655,9 @@ test.describe('every other keystroke', () => {
     const after = await state(page);
     expect({ ...after, scrollY: 0 }).toEqual({ ...before, scrollY: 0 });
     expect(await page.evaluate(() => document.body.innerText)).toBe(text);
-    expect(await page.locator('input, textarea, [contenteditable]').count()).toBe(0);
+    // The only text field is the Open dialog's, which is closed and empty.
+    expect(await page.locator('input:visible, textarea, [contenteditable]').count()).toBe(0);
+    await expect(page.locator('#open-path')).toHaveValue('');
   });
 
   // An independent statement of the rule, checked against far more
@@ -795,36 +797,32 @@ test.describe('every other keystroke', () => {
 test.describe('dev-tools mode', () => {
   test.afterEach(async ({ page }) => { expect(appErrors(page)).toEqual([]); });
 
-  /**
-   * Answers GET /api/config with `answer(route)` and opens the app.
-   * Also lets the test wait, with configSettled(), until the app has dealt
-   * with the answer: the page's fetch is wrapped (the app is untouched) so
-   * that a promise resolves one task after the config response, or its JSON
-   * body, or the failure, has been delivered - by then the app's own promise
-   * callbacks, which are microtasks, have run.
-   */
-  async function openAppWithConfig(page, answer) {
-    await page.addInitScript(() => {
-      const realFetch = window.fetch;
-      window.__configSettled = new Promise((resolve) => {
-        const done = () => setTimeout(resolve, 0);
-        window.fetch = function fetch(...args) {
-          const response = realFetch.apply(this, args);
-          if (!String(args[0]).includes('/api/config')) return response;
-          return response.then((res) => {
-            const realJson = res.json.bind(res);
-            res.json = () => { const body = realJson(); body.then(done, done); return body; };
-            if (!res.ok) done();
-            return res;
-          }, (err) => { done(); throw err; });
+  // Window mode: launch --devtools (or a link with ?devtools) puts
+  // "devtools" in the page's address. Tab mode: the extension's
+  // chromeApp.startFiles() answers { devtools: true }. Only that exact
+  // answer turns the mode on.
+  async function openAppWithStart(page, start) {
+    await page.addInitScript((start) => {
+      window.__startSettled = new Promise((settled) => {
+        const wait = () => new Promise((resolve) => { window.__releaseStart = resolve; });
+        const install = () => {
+          if (!window.chromeApp) return setTimeout(install, 0);
+          window.chromeApp.startFiles = async () => {
+            try {
+              if (start.held) await wait();
+              if (start.reject) throw new Error(start.reject);
+              return start.answer;
+            } finally { setTimeout(settled, 0); }
+          };
         };
+        install();
       });
-    });
-    await page.route('**/api/config', answer);
-    await openApp(page);
+    }, start);
+    await page.goto(`http://markdown-viewer.localhost/`);
+    await page.waitForFunction(() => typeof openPaths === 'function');
     await instrument(page);
   }
-  const configSettled = (page) => page.evaluate(() => window.__configSettled);
+  const startSettled = (page) => page.evaluate(() => window.__startSettled);
   const enabled = (page) => page.evaluate(() => devtoolsEnabled);
 
   async function suppressedOf(page, keys) {
@@ -833,9 +831,9 @@ test.describe('dev-tools mode', () => {
     return out;
   }
 
-  test('with {"devtools":true} exactly the six dev-tools keys are let through as well', async ({ page }) => {
-    await openAppWithConfig(page, (route) => route.fulfill({ json: { devtools: true } }));
-    await configSettled(page);
+  test('with ?devtools in the address exactly the six dev-tools keys are let through as well', async ({ page }) => {
+    await openApp(page, '?devtools');
+    await instrument(page);
     expect(await enabled(page)).toBe(true);
     await openTwoLongDocuments(page);
 
@@ -849,9 +847,9 @@ test.describe('dev-tools mode', () => {
     expect(await pressAllExpectingNothing(page, others)).toEqual([]);
   });
 
-  test('with {"devtools":true} the designed-in keys keep working', async ({ page }) => {
-    await openAppWithConfig(page, (route) => route.fulfill({ json: { devtools: true } }));
-    await configSettled(page);
+  test('with ?devtools the designed-in keys keep working', async ({ page }) => {
+    await openApp(page, '?devtools');
+    await instrument(page);
     const wrong = [];
     for (const { key, combo, handled } of ALLOWED) {
       const seen = await press(page, key);
@@ -864,8 +862,7 @@ test.describe('dev-tools mode', () => {
   });
 
   test('in dev-tools mode the gate still follows the rule over all modifier combinations', async ({ page }) => {
-    await openAppWithConfig(page, (route) => route.fulfill({ json: { devtools: true } }));
-    await configSettled(page);
+    await openApp(page, '?devtools');
     const result = await page.evaluate(() => {
       const extra = new Set(['F12', 'Ctrl+Shift+i', 'Ctrl+Shift+j', 'Ctrl+Shift+c', 'Ctrl+Shift+r', 'Ctrl+F5']);
       const let_through = [];
@@ -887,45 +884,43 @@ test.describe('dev-tools mode', () => {
     expect(result).toEqual(['Ctrl+F5', 'Ctrl+Shift+c', 'Ctrl+Shift+i', 'Ctrl+Shift+j', 'Ctrl+Shift+r', 'F12']);
   });
 
-  test('the real server\'s answer {"devtools":false} keeps the dev-tools keys suppressed', async ({ page }) => {
-    // Not routed: this is the test server (node server.js --headless) answering.
-    let body = null;
-    page.on('response', async (res) => {
-      if (res.url().endsWith('/api/config')) body = await res.json().catch(() => 'unreadable');
-    });
+  test('without ?devtools the dev-tools keys are suppressed', async ({ page }) => {
     await openApp(page);
-    await expect.poll(() => body).toEqual({ devtools: false });
     await instrument(page);
     expect(await enabled(page)).toBe(false);
     expect(await suppressedOf(page, DEVTOOLS)).toEqual(DEVTOOLS);
   });
 
+  test('a ?devtools elsewhere in the address (in a file name) does not count', async ({ page }) => {
+    await openApp(page, '?file=/tmp/x%3Fdevtools.md');
+    await instrument(page);
+    expect(await enabled(page)).toBe(false);
+  });
+
+  test('tab mode: startFiles() answering { devtools: true } lets the dev-tools keys through', async ({ page }) => {
+    await openAppWithStart(page, { answer: { files: [], devtools: true } });
+    await startSettled(page);
+    expect(await enabled(page)).toBe(true);
+    expect(await suppressedOf(page, DEVTOOLS)).toEqual([]);
+  });
+
   const NOT_ENABLING = {
-    '{"devtools":false}': (route) => route.fulfill({ json: { devtools: false } }),
-    'a request that fails': (route) => route.abort(),
-    'a request that is refused': (route) => route.abort('connectionrefused'),
-    '404 Not Found': (route) => route.fulfill({ status: 404, contentType: 'text/plain', body: '404 Not Found\n' }),
-    '404 with a body saying {"devtools":true}': (route) => route.fulfill({ status: 404, json: { devtools: true } }),
-    '500 with a body saying {"devtools":true}': (route) => route.fulfill({ status: 500, json: { devtools: true } }),
-    'invalid JSON': (route) => route.fulfill({ contentType: 'application/json', body: '{"devtools":tru' }),
-    'an empty body': (route) => route.fulfill({ contentType: 'application/json', body: '' }),
-    'an HTML page': (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><p>devtools: true' }),
-    '{"devtools":"yes"}': (route) => route.fulfill({ json: { devtools: 'yes' } }),
-    '{"devtools":"true"}': (route) => route.fulfill({ json: { devtools: 'true' } }),
-    '{"devtools":1}': (route) => route.fulfill({ json: { devtools: 1 } }),
-    '{"devtools":{}}': (route) => route.fulfill({ json: { devtools: {} } }),
-    '{"devtools":[true]}': (route) => route.fulfill({ json: { devtools: [true] } }),
-    '{"devtools":null}': (route) => route.fulfill({ json: { devtools: null } }),
-    '{"DevTools":true}': (route) => route.fulfill({ json: { DevTools: true } }),
-    '{}': (route) => route.fulfill({ json: {} }),
-    'null': (route) => route.fulfill({ contentType: 'application/json', body: 'null' }),
-    'true': (route) => route.fulfill({ contentType: 'application/json', body: 'true' }),
-    '[{"devtools":true}]': (route) => route.fulfill({ json: [{ devtools: true }] }),
+    '{ devtools: false }': { answer: { files: [], devtools: false } },
+    'an error': { reject: 'host gone' },
+    '{ devtools: "yes" }': { answer: { devtools: 'yes' } },
+    '{ devtools: "true" }': { answer: { devtools: 'true' } },
+    '{ devtools: 1 }': { answer: { devtools: 1 } },
+    '{ devtools: {} }': { answer: { devtools: {} } },
+    '{ devtools: [true] }': { answer: { devtools: [true] } },
+    '{ devtools: null }': { answer: { devtools: null } },
+    '{ DevTools: true }': { answer: { DevTools: true } },
+    '{}': { answer: {} },
+    'nothing': { answer: undefined },
   };
-  for (const [name, answer] of Object.entries(NOT_ENABLING)) {
-    test(`/api/config answering ${name} leaves the dev-tools keys suppressed`, async ({ page }) => {
-      await openAppWithConfig(page, answer);
-      await configSettled(page);
+  for (const [name, start] of Object.entries(NOT_ENABLING)) {
+    test(`tab mode: startFiles() answering ${name} leaves the dev-tools keys suppressed`, async ({ page }) => {
+      await openAppWithStart(page, start);
+      await startSettled(page);
       expect(await enabled(page)).toBe(false);
       expect(await suppressedOf(page, DEVTOOLS)).toEqual(DEVTOOLS);
       // ... and the designed-in keys are unaffected by the odd answer.
@@ -933,35 +928,15 @@ test.describe('dev-tools mode', () => {
     });
   }
 
-  test('until /api/config has answered the dev-tools keys are suppressed, afterwards they are not', async ({ page }) => {
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    let asked = false;
-    await openAppWithConfig(page, async (route) => {
-      asked = true;
-      await held;
-      await route.fulfill({ json: { devtools: true } });
-    });
-    // The app is up and has asked, but has no answer yet.
-    expect(asked).toBe(true);
+  test('tab mode: until startFiles() has answered the dev-tools keys are suppressed, afterwards they are not', async ({ page }) => {
+    await openAppWithStart(page, { held: true, answer: { files: [], devtools: true } });
     expect(await enabled(page)).toBe(false);
     expect(await suppressedOf(page, DEVTOOLS)).toEqual(DEVTOOLS);
     expect(await suppressedOf(page, ['r', 'Tab', 'Control+f'])).toEqual([]);
 
-    release();
-    await configSettled(page);
+    await page.evaluate(() => window.__releaseStart());
+    await startSettled(page);
     expect(await enabled(page)).toBe(true);
     expect(await suppressedOf(page, DEVTOOLS)).toEqual([]);
-  });
-
-  test('the app asks for /api/config exactly once, with a GET', async ({ page }) => {
-    const requests = [];
-    await openAppWithConfig(page, (route) => {
-      requests.push(route.request());
-      return route.fulfill({ json: { devtools: false } });
-    });
-    await configSettled(page);
-    expect(requests).toHaveLength(1);
-    expect(requests[0].method()).toBe('GET');
   });
 });

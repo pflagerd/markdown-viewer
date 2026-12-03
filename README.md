@@ -1,70 +1,121 @@
 # markdown-viewer
 
-A Progressive Web App that views Markdown files, for Chrome/Chromium on Linux.
-Requirements are tracked in [issue 1](https://github.com/pflagerd/markdown-viewer/issues/1).
+A Markdown viewer for Chrome/Chromium on Linux, built the same way as
+[dolphin-lite-web](https://github.com/pflagerd/dolphin-lite-web), [text-editor](https://github.com/pflagerd/text-editor)
+and python-editor: a `#!/usr/bin/node` launcher drives Chrome over the DevTools protocol through a pipe, and a Chrome
+extension with a native messaging host opens `web+mdview:` links as tabs in your everyday Chrome. There is no HTTP
+server, no TCP port and no npm dependency at run time. Requirements are tracked in
+[issue 1](https://github.com/pflagerd/markdown-viewer/issues/1).
 
-- GitHub Flavored Markdown (tables, task lists, strikethrough, autolinks)
-- Syntax-highlighted code blocks
+- [GitHub Flavored Markdown](https://github.github.com/gfm/) (tables, task lists, strikethrough, autolinks), rendered by marked
+- Syntax-highlighted code blocks (highlight.js)
 - Mermaid diagrams (` ```mermaid ` fenced blocks)
 - Math with KaTeX (`$…$`, `$$…$$`, ` ```math ` fenced blocks)
-- Light and dark appearance, following the desktop colour scheme
+- Relative images (`![](img/x.png)`) and links to other Markdown files (`[next](part2.md#intro)`) work: node reads
+  them next to the document
+- Light and dark, following Chrome's appearance setting (`prefers-color-scheme`)
+- Raw HTML in a document is sanitized by DOMPurify; scripts in a document never run
 - No build step; every library is vendored under `app/vendor/`
 
-## Install
-
-Needs `node` 18 or newer (to serve the app on localhost) and Chrome or Chromium.
-
-1. Put the launcher on your `PATH`:
-
-   ```bash
-   ln -s "$PWD/markdown-viewer" ~/.local/bin/markdown-viewer
-   ```
-
-   `ln -s TARGET LINK` creates a symbolic link named `LINK` that points at `TARGET`
-   ([ln(1)](https://man7.org/linux/man-pages/man1/ln.1.html)). The launcher resolves the link to
-   find `server.js` and the `app/` directory, so the repository has to stay where it is.
-
-2. Run it once with no arguments:
-
-   ```bash
-   markdown-viewer
-   ```
-
-   This starts a static file server on `127.0.0.1:8137` and opens the app in a browser window.
-
-3. Click **Install** in the app's toolbar and confirm Chrome's prompt.
-
-## Use
+## Run it
 
 ```bash
-markdown-viewer notes.md
+./launch notes.md               # one file, in its own window
+./launch a.md b.md c.md         # three files, one window, one tab each
+./launch --devtools notes.md    # the same, with F12 and the other dev-tools keys let through
+./launch --help
 ```
+
+It needs `node` at `/usr/bin/node` (Kubuntu: `sudo apt install nodejs`) and Chrome or Chromium: the first of
+`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser` on `PATH`, or `$CHROME_APP_BROWSER`. Windows
+are Chrome [`--app`](https://peter.sh/experiments/chromium-command-line-switches/#app) windows (no tab strip or address
+bar). All of them share one Chrome with its own profile in `~/.cache/markdown-viewer/chrome`, driven by one `launch`
+process: a second `./launch` hands its files to the running one over a Unix socket and exits. That process exits
+when its last window closes.
+
+Recently Viewed is kept in `~/.config/markdown-viewer/recent.json`, shared by every window and tab.
+
+## Links
+
+`web+mdview:` links open the viewer. Relative paths are relative to the folder that contains this checkout; absolute
+paths start with `///`:
+
+```html
+<a target="_blank" href="web+mdview:dpp/notes/chapter2.md">Chapter 2 notes</a>
+<a target="_blank" href="web+mdview:///home/you/notes.md?window">in a separate window</a>
+```
+
+Add `?window` for a separate window, `?devtools` for dev-tools keys. Only lowercase letters may follow `web+` in a
+scheme name ([HTML Standard, custom scheme handlers](https://html.spec.whatwg.org/multipage/system-state.html#normalize-protocol-handler-parameters)).
+
+### Tabs in your everyday Chrome (the extension)
 
 ```bash
-markdown-viewer a.md b.md c.md
+./launch --install-extension     # copies app/ into extension/app/ and writes Chrome's native messaging host file
+./launch --uninstall-extension
 ```
 
-Each run of the launcher opens one app window. Several file names open as tabs in that window, one
-per file, with the first one showing; a single file shows no tab bar. The first time, Chrome asks
-whether the app may open the files; tick *Remember my choice* to stop it asking.
+Then once in Chrome: `chrome://extensions` → Developer mode → **Load unpacked** → choose `extension/`. Its ID is
+`gmihmdeinbngfdegpmmdahhmhjpgjflg` (fixed by the `key` in `extension/manifest.json`). Chrome starts `launch` as the
+extension's [native messaging host](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging);
+the host file goes to `~/.config/google-chrome/NativeMessagingHosts/pflagerd_markdown_viewer.json` (and Chromium's
+folder, if Chromium has been used). No root needed.
 
-Installing the app also registers it as a handler for `.md`, `.markdown`, `.mdown` and `.mkd`
-files, so it should appear in the file manager's *Open With* menu.
+On your own pages (`http://localhost`, `http://127.0.0.1`, and `file://` if you allow it in the extension's details)
+a click on a `web+mdview:` link is caught by the extension, so nothing else is needed. For such links on any other
+page, the setup page that opens on install has a button that registers the extension as Chrome's handler for
+`web+mdview:` (undo in `chrome://settings/handlers`). After changing anything in `app/`, or pulling a new version,
+run `--install-extension` again and reload the extension.
+
+Chrome passes at most 1 MB in one message from a native host, so larger answers (a big file, an image) go in pieces
+and are put together in the tab (`sendAnswer` in `launch`, `extension/app-shim.js`).
+
+### Links outside Chrome, and Open With
+
+```bash
+./launch --install-url-handler [BASE]   # BASE: what relative links are relative to
+./launch --uninstall-url-handler
+```
+
+This writes, following the [freedesktop desktop entry](https://specifications.freedesktop.org/desktop-entry-spec/latest/)
+and [MIME applications](https://specifications.freedesktop.org/mime-apps-spec/latest/) specs, with no root:
+
+- `~/.local/share/applications/markdown-viewer-url-handler.desktop` and `~/.local/bin/markdown-viewer-url-handler`,
+  and makes them the default for `x-scheme-handler/web+mdview` in `~/.config/mimeapps.list`, so `xdg-open
+  'web+mdview:///tmp/hello.md'` and links in other programs open the viewer;
+- `~/.local/share/applications/markdown-viewer.desktop` and `~/.local/bin/markdown-viewer-open-with`, which put
+  **Markdown Viewer** in the file manager's *Open With* menu for `text/markdown` files. It is not made the default
+  for Markdown files; that stays your choice in Dolphin.
+
+Either way, if the extension is installed and Chrome is running, the file opens as a tab there; otherwise in a
+separate window.
+
+### In the workbench
+
+A viewer tab refuses to run inside another page's frame, except inside
+[pflagerd/workbench](https://github.com/pflagerd/workbench) (extension ID `eplpknohkbedmgnfakaoiekcoolfalmb`), whose
+panels hold apps; there each panel gets its own native host, as a tab would. To allow another framing extension, add
+its origin to `FRAME_ANCESTORS` in `extension/app-shim.js` and its ID to `extension_ids` in `extension/manifest.json`.
+
+## Using it
 
 ### File menu
 
 | Item | What it does |
 |------|--------------|
-| **Open…** (`o`) | File picker; each chosen file opens in a new tab. |
-| **Recently Viewed** | The last 10 files viewed, newest first; choosing one opens it. **Clear** at the bottom empties the list. |
+| **Open…** (`o`) | The viewer's own Open dialog: folders and Markdown files (tick **All files** for the rest), a path field you can type into, Ctrl+click for several files. Each chosen file opens in a new tab. |
+| **Recently Viewed** | The last 10 files viewed, newest first (full path in the tooltip); choosing one opens it. **Clear** at the bottom empties the list. |
 | **Reload** (`F5`, `Ctrl+R`, `r`) | Reads the current file from disk again, keeping the scroll position. |
 | **Close** | Closes the current file. Tabs also have their own × and close on middle-click. |
 | **Close All** | Closes every file in the window. |
-| **Exit** | Closes the window. |
+| **Exit** | Closes the window (or the Chrome tab). |
+
+Open uses its own dialog rather than Chrome's file picker because Chrome's picker gives a page a file's contents but
+not its path, and the viewer needs the path to read the file again and to find the images and files it links to.
 
 ### Keyboard
 
-Only these keys do anything; every other keystroke is suppressed.
+Only these keys do anything; every other keystroke is suppressed (in the Open dialog's path field, typing works too).
 
 | Keys | Effect |
 |------|--------|
@@ -77,116 +128,67 @@ Only these keys do anything; every other keystroke is suppressed.
 | `Ctrl+P` | Print |
 | `Ctrl +`, `Ctrl -`, `Ctrl 0`, `Ctrl`+mouse wheel | Zoom |
 
-Started with `--devtools`, the app also lets through `F12`, `Ctrl+Shift+I`, `Ctrl+Shift+J`,
+With `--devtools` (or `?devtools` on a link) the viewer also lets through `F12`, `Ctrl+Shift+I`, `Ctrl+Shift+J`,
 `Ctrl+Shift+C`, `Ctrl+Shift+R` and `Ctrl+F5`.
+
+In a tab of your everyday Chrome, Chrome keeps some shortcuts from every page, so they still work there, for example
+`Ctrl+W` and `Ctrl+T`. In an `--app` window Chrome reserves fewer of them: pflagerd/terminal checked that `Ctrl+W`,
+`Ctrl+T` and `Ctrl+N` reach the page there, so the viewer suppresses them like any other key (close the window with
+**File → Exit** or the window's own close button).
 
 ### Right-click menu
 
-Chrome's own context menu is replaced by: **Copy** (when text is selected), **Copy Link Address**
-(on a link), **Reload** and **Close** (the current file).
+Chrome's own context menu is replaced by: **Copy** (when text is selected), **Copy Link Address** (on a link),
+**Reload** and **Close** (the current file).
 
-### Launcher options
+## Files
 
-| Option | Meaning |
-|--------|---------|
-| `--devtools` | Lets the dev-tools keys listed above through, for windows opened from now on. A later launch without it turns that off again. |
-| `--headless` | Starts only the server, prints its URL, and exits. A server started this way never stops by itself. |
-| `--stop` | Stops the server for this port. |
-| `--` | Everything after it is a file name. |
-| `-h`, `--help` | Shows usage. |
-
-### Launcher environment variables
-
-| Variable | Meaning |
-|----------|---------|
-| `MARKDOWN_VIEWER_PORT` | Port on localhost that serves the app. Default `8137`. The port is part of the app's identity, so changing it means installing again. |
-| `MARKDOWN_VIEWER_BROWSER` | Chrome/Chromium executable to use. Default: the one that installed the app, otherwise the first of `google-chrome-stable`, `google-chrome`, `chromium`, `chromium-browser` on `PATH`. |
-| `MARKDOWN_VIEWER_INSTALLED` | Set to `1` to skip the launcher's check that the app is installed. |
-| `MARKDOWN_VIEWER_IDLE_SECONDS` | How long the server waits with no app window attached before it exits. Default `30`. |
-
-## How it works
-
-- `markdown-viewer` (the bash launcher at the top level) makes sure `node server.js` is serving
-  `app/` on the loopback interface, then starts Chrome with `--app-id=<id> FILE…`. Chrome hands the files to the app
-  through the File Handling API (`launchQueue`), the same path the *Open With* menu uses. The
-  server only ever serves the app's own static files, never your documents.
-- Every app window shares one connection to the server. The server exits 30 seconds after the last
-  window closes; the launcher starts it again next time. `--headless` servers never exit.
-- A service worker caches the app, so an installed app still starts when the server is not running.
-- Markdown is converted by marked, the resulting HTML is sanitized by DOMPurify, and only then are
-  math, code highlighting and diagrams applied. Scripts in a document do not run.
+| File | What it is |
+|---|---|
+| `launch` | the launcher, link and Open With handler, and native messaging host |
+| `api.js` | what the page asks node for: read a file, an image, list a folder, Recently Viewed |
+| `app/` | the viewer page (`index.html`, `app.js`, `style.css`, `icons/`, `vendor/`) |
+| `chrome-app.js` | from [pflagerd/terminal](https://github.com/pflagerd/terminal) commit `caf40ef` (PR 4): dolphin-lite-web's at `88249b0` plus its `appWindows` option for `--app` windows |
+| `cdp.js`, `native-messaging.js` | unchanged copies from dolphin-lite-web at commit `88249b0` |
+| `extension/` | the Chrome extension for tab mode (`app/` is copied into `extension/app/` by `--install-extension`) |
+| `tests/` | the Playwright tests and `check-launch.js` |
 
 ## Tests
 
-The tests use [Playwright](https://playwright.dev/docs/intro) and live in `tests/`. They are the
-only part of the project that needs npm; the app itself has no build step.
+The tests are the only part that needs npm.
 
 ```bash
-npm install
+npm install                        # installs @playwright/test (the version pinned in package.json) into node_modules/
+npx playwright install chromium    # downloads the Chromium build that this Playwright version drives
+npm test                           # runs `playwright test`: every tests/*.spec.js
+npm run check                      # runs `node tests/check-launch.js`
+xvfb-run -a npm run check          # the same with a display, so window mode uses a real --app window
 ```
 
-Installs the test runner listed in `package.json` (`@playwright/test`) into `node_modules/`.
-
-```bash
-npx playwright install chromium
-```
-
-Downloads the Chromium build that this Playwright version drives; `chromium` limits the download
-to that one browser.
-
-```bash
-npm test
-```
-
-Runs `playwright test`: it starts `node server.js --port 8140 --headless` and runs every
-`tests/*.spec.js` against it. Set `MARKDOWN_VIEWER_TEST_PORT` to use another port.
-
-| File | Covers |
-|------|--------|
-| `rendering.spec.js` | Markdown, code highlighting, math, Mermaid, links, colour schemes |
-| `sanitizing.spec.js` | Documents cannot run code or restyle the app; the content security policy |
-| `file-menu.spec.js`, `tabs.spec.js`, `recent.spec.js` | The File menu, tabs, Recently Viewed |
-| `keys.spec.js` | Designed-in keys work; every other keystroke is suppressed; dev-tools mode |
-| `context-menu.spec.js` | The right-click menu and nothing beyond it |
-| `pwa.spec.js` | Manifest, service worker, offline start, heartbeat |
-| `server.spec.js`, `launcher.spec.js` | The node server and the bash launcher as processes |
+`npm test` runs 443 tests of the page (rendering, sanitizing, File menu and Open dialog, tabs, Recently Viewed,
+keys, the right-click menu). Each test loads the page from launch's own `serve()` and answers its calls with the real
+`api.js`, in a temporary folder of its own (see `tests/helpers.js`). `npm run check` drives the real modes end to end
+in throwaway profiles and folders: window mode through `chrome-app.js`, `launch` as a native messaging host
+(including a 1.6 MB file in pieces), the extension in Chromium with `web+mdview:` links on a local page, and
+`--install-url-handler` / `--uninstall-url-handler` in a throwaway `HOME`. `xvfb-run` is in Kubuntu's `xvfb` package
+([xvfb-run(1)](https://manpages.ubuntu.com/manpages/noble/man1/xvfb-run.1.html)); `-a` picks a free display number.
 
 ## What has and has not been tested
 
-Automated (the suite above, Chromium 153 headless on Linux): 730 tests. Headless key presses do not
-trigger Chrome's own actions, so for browser shortcuts the suite checks only whether the app
-suppresses them.
+Tested in a Linux container (Chrome for Testing 158 and Playwright's Chromium, headless and under Xvfb): everything
+in the two suites above, a real `./launch a.md b.md` followed by a second `./launch` handing over to it and the
+process exiting when Chrome went away, and the viewer framed by an extension with the workbench's pinned ID.
 
-Checked by hand in an installed app window with real key and mouse events (Chrome for Testing 153,
-virtual display): installing; opening one and several files through the launcher; every File menu
-item; blocked shortcuts (`F12`, `Ctrl+Shift+I`, `Ctrl+U`, `Ctrl+Shift+R`, `Ctrl+S`, `Ctrl+F5`,
-`F1`, `Ctrl+J`, `Ctrl+H`) doing nothing; `F12` opening dev tools after `--devtools`; the
-right-click menu; the server exiting 30 seconds after the last window closed.
-
-Not tested, because the test machine had no desktop environment and no `xdg-utils`:
-
-- That Chrome writes `~/.local/share/applications/chrome-<id>-<profile>.desktop` on install. The
-  launcher looks for that file to decide whether the app is installed and which browser and
-  profile own it. If the launcher keeps saying the app is not installed, set
-  `MARKDOWN_VIEWER_INSTALLED=1`.
-- The *Open With* entry in Dolphin.
-- Chromium installed as a snap. Snap confinement may restrict which files it can read.
-- **Recently Viewed** after a browser restart, and Chrome's file picker (the tests stub it).
+Not tested yet on a real Kubuntu desktop: Dolphin's *Open With* entry, `xdg-open` with the installed handler, and
+the extension in an everyday (non-testing) Chrome.
 
 ## Known limitations
 
-- Relative links and relative images in a document are not followed: the app receives a handle to
-  one file, not to its directory.
-- Images are loaded from `http:`/`https:` URLs if the document references them, including
-  through a `style` attribute in raw HTML.
+- Only Markdown files open from links in a document; a link to a program, a folder or a PDF is marked and not followed.
+- Remote `http(s)` images are loaded if a document references them, including through a `style` attribute in raw HTML.
 - The file is not watched; use **File → Reload** after editing.
-- *Reload* in Chrome's own ⋮ menu cannot be intercepted; it reloads the page and forgets the open
-  files, which stay in **Recently Viewed**. The same goes for shortcuts the browser never shows to
-  a page, such as `Ctrl+W`.
-- If an older version's `python3 -m http.server` is still running on the port, the launcher refuses
-  to use it; stop that process once.
-- **Recently Viewed** shows file names only, because the browser does not tell the app a file's
-  directory. After Chrome restarts it may ask again for permission when a recent file is chosen.
+- Chrome's own *Reload* (in its ⋮ menu) cannot be intercepted. In a tab it shows the file again (the address says
+  which); in a window, too, since launch puts the files in the address.
 
 ## Vendored libraries
 
@@ -199,3 +201,7 @@ Not tested, because the test machine had no desktop environment and no `xdg-util
 | [Mermaid](https://github.com/mermaid-js/mermaid) | 12.3.0 | MIT |
 
 Each library's licence file is next to it in `app/vendor/`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
