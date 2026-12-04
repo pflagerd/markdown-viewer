@@ -113,24 +113,24 @@ test.describe('toolbar and menu contents', () => {
     expect(direct.filter((t) => /open|reload/i.test(t))).toEqual([]);
   });
 
-  test('the File menu holds Open…, Recently Viewed, Reload, Close, Close All and Exit in that order, with separators between the groups', async ({ page }) => {
+  test('the File menu holds Open…, Recently Viewed, Side-Pane, Reload, Close, Close All and Exit in that order, with separators between the groups', async ({ page }) => {
     await openFileMenu(page);
     const layout = await menu(page).evaluate((el) => [...el.children].map((child) => {
       if (child.tagName === 'HR') return '---';
-      const item = child.matches('[role="menuitem"]') ? child : child.querySelector('[role="menuitem"]');
+      const item = child.matches('[role^="menuitem"]') ? child : child.querySelector('[role^="menuitem"]');
       const copy = item.cloneNode(true);
       copy.querySelectorAll('kbd, .arrow').forEach((hint) => hint.remove());
       return copy.textContent.trim();
     }));
     expect(layout).toEqual([
-      'Open…', '---', 'Recently Viewed', '---', 'Reload', '---', 'Close', 'Close All', '---', 'Exit',
+      'Open…', '---', 'Recently Viewed', '---', 'Side-Pane', '---', 'Reload', '---', 'Close', 'Close All', '---', 'Exit',
     ]);
   });
 
   test('every separator in the File menu is visible', async ({ page }) => {
     await openFileMenu(page);
     const separators = menu(page).locator('> hr');
-    await expect(separators).toHaveCount(4);
+    await expect(separators).toHaveCount(5);
     for (const hr of await separators.all()) {
       await expect(hr).toBeVisible();
       expect((await hr.boundingBox()).height).toBeGreaterThan(0);
@@ -316,7 +316,7 @@ test.describe('keyboard in the menu', () => {
 
   test('ArrowDown walks through the enabled items, skips the disabled ones and wraps around', async ({ page }) => {
     await openFileMenu(page);   // no file: Reload, Close, Close All are disabled
-    for (const label of ['Recently Viewed', 'Exit', 'Open…', 'Recently Viewed']) {
+    for (const label of ['Recently Viewed', 'Side-Pane', 'Exit', 'Open…', 'Recently Viewed']) {
       await page.keyboard.press('ArrowDown');
       await expect(fileMenuItem(page, label)).toBeFocused();
     }
@@ -325,16 +325,16 @@ test.describe('keyboard in the menu', () => {
 
   test('ArrowUp walks backwards, skips the disabled items and wraps around', async ({ page }) => {
     await openFileMenu(page);
-    for (const label of ['Exit', 'Recently Viewed', 'Open…', 'Exit']) {
+    for (const label of ['Exit', 'Side-Pane', 'Recently Viewed', 'Open…', 'Exit']) {
       await page.keyboard.press('ArrowUp');
       await expect(fileMenuItem(page, label)).toBeFocused();
     }
   });
 
-  test('with a file open ArrowDown visits all six items in order', async ({ page }) => {
+  test('with a file open ArrowDown visits all seven items in order', async ({ page }) => {
     await openMarkdown(page, '# One');
     await openFileMenu(page);
-    for (const label of ['Recently Viewed', 'Reload', 'Close', 'Close All', 'Exit', 'Open…']) {
+    for (const label of ['Recently Viewed', 'Side-Pane', 'Reload', 'Close', 'Close All', 'Exit', 'Open…']) {
       await page.keyboard.press('ArrowDown');
       await expect(fileMenuItem(page, label)).toBeFocused();
     }
@@ -343,7 +343,7 @@ test.describe('keyboard in the menu', () => {
   test('the arrow keys do not scroll the document while the menu is open', async ({ page }) => {
     await openMarkdown(page, longDoc('Long'));
     await openFileMenu(page);
-    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) await page.keyboard.press(key);
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) await page.keyboard.press(key);
     await expect(fileMenuItem(page, 'Reload')).toBeFocused();
     expect(await scrollY(page)).toBe(0);
   });
@@ -418,7 +418,7 @@ test.describe('keyboard in the menu', () => {
   test('Enter on the focused item chooses it', async ({ page }) => {
     await openFiles(page, [doc('a.md', 'Alpha'), doc('b.md', 'Beta')]);
     await openFileMenu(page);
-    for (const label of ['Recently Viewed', 'Reload', 'Close']) {
+    for (const label of ['Recently Viewed', 'Side-Pane', 'Reload', 'Close']) {
       await page.keyboard.press('ArrowDown');
       await expect(fileMenuItem(page, label)).toBeFocused();
     }

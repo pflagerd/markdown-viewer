@@ -4,10 +4,11 @@
 // window mode, so app.js does not know which mode it is in:
 //   chromeApp.call(op, args) → Promise, chromeApp.post(op, args),
 //   chromeApp.on(event, fn), chromeApp.mode ('tab' here).
-// And two things only tab mode has:
+// And three things only tab mode has:
 //   chromeApp.startFiles() → Promise of { files, devtools, error }: the file
 //     the tab's link names (window mode puts it in the page's address)
 //   chromeApp.closeTab()   → closes this tab (File → Exit)
+//   chromeApp.openTab(path) → opens a file as a new viewer tab (folder tree)
 //
 // The page talks to its own native messaging host process (launch, role
 // "api"), which answers with api.js. A page opened for a link
@@ -64,6 +65,10 @@
       return () => listeners.get(name).delete(fn);
     },
     startFiles() { return start; },
+    // A file as a viewer tab of its own (the folder tree, in tab mode)
+    openTab(path) {
+      chrome.runtime.sendMessage({ link: 'web+mdview://' + path.split('/').map(encodeURIComponent).join('/') });
+    },
     closeTab() {
       chrome.tabs.getCurrent(tab => { if (tab) chrome.tabs.remove(tab.id); else window.close(); });
     },

@@ -1,0 +1,50 @@
+/* filetree.css: styles for filetree.js. Colours come from the app's own
+   custom properties when it has them (KDE Breeze names: --view, --fg, --dim,
+   --hover, --sel-bg, --sel-fg, --border, --border-soft, --button, --accent,
+   --shadow), with Breeze Light values otherwise. */
+
+.filetree {
+  position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0;
+  background: var(--view, #ffffff); color: var(--fg, #232627);
+  font: 13px/1.35 "Noto Sans", "Segoe UI", system-ui, sans-serif; user-select: none;
+}
+.filetree .ft-i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+.filetree .ft-head {
+  display: flex; align-items: center; gap: 2px; padding: 2px 4px;
+  border-bottom: 1px solid var(--border-soft, #d1d5d9);
+}
+.filetree .ft-head button {
+  display: inline-flex; padding: 2px; color: inherit; background: transparent;
+  border: 1px solid transparent; border-radius: 3px;
+}
+.filetree .ft-head button:hover:not(:disabled) { border-color: var(--border, #bdc3c7); background: var(--button, #fcfcfc); }
+.filetree .ft-head button:disabled { opacity: 0.4; }
+.filetree .ft-head button.on { border-color: var(--accent, #3daee9); background: var(--hover, #d8ecf8); }
+.filetree .ft-root { flex: 1; min-width: 0; font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+
+.filetree .ft-tree, .filetree .ft-tree ul { list-style: none; margin: 0; padding: 0; }
+.filetree .ft-tree { flex: 1; min-height: 0; overflow: auto; padding: 2px 0; outline: none; }
+.filetree .ft-row { display: flex; align-items: center; gap: 4px; padding: 2px 8px 2px 4px; white-space: nowrap; }
+.filetree .ft-row:hover { background: var(--hover, #d8ecf8); }
+.filetree .ft-name { overflow: hidden; text-overflow: ellipsis; }
+.filetree .ft-dir > .ft-row .ft-i { color: var(--accent, #3daee9); }
+.filetree .ft-file > .ft-row .ft-i { color: var(--dim, #707d8a); }
+.filetree li.sel > .ft-row { background: var(--sel-bg, #3daee9); color: var(--sel-fg, #ffffff); }
+.filetree li.sel > .ft-row .ft-i { color: inherit; }
+.filetree .ft-tree:focus li.sel > .ft-row { outline: 1px dotted var(--sel-fg, #ffffff); outline-offset: -2px; }
+
+/* ▸ closed, ▾ open; files get an empty twisty so names line up */
+.filetree .ft-twisty { width: 10px; flex: none; text-align: center; font-size: 10px; color: var(--dim, #707d8a); }
+.filetree .ft-dir > .ft-row .ft-twisty::before { content: "▸"; }
+.filetree .ft-dir.open > .ft-row .ft-twisty::before { content: "▾"; }
+.filetree li.sel > .ft-row .ft-twisty { color: inherit; }
+
+.filetree .ft-menu {
+  position: absolute; z-index: 10; display: flex; flex-direction: column; min-width: 160px; padding: 3px 0;
+  background: var(--button, #fcfcfc); border: 1px solid var(--border, #bdc3c7); border-radius: 3px;
+  box-shadow: var(--shadow, 0 2px 8px rgba(0, 0, 0, 0.25));
+}
+.filetree .ft-menu[hidden] { display: none; }
+.filetree .ft-menu button { text-align: left; padding: 4px 14px; color: inherit; background: transparent; border: 0; border-radius: 0; font: inherit; }
+.filetree .ft-menu button:hover { background: var(--sel-bg, #3daee9); color: var(--sel-fg, #ffffff); }

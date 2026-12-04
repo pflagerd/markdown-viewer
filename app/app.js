@@ -264,6 +264,7 @@ function showActive() {
   filenameEl.textContent = doc.name;
   filenameEl.title = doc.path;
   document.title = doc.name;
+  followInTree();
   return render(doc.source, doc.scroll, doc.path);
 }
 
@@ -537,7 +538,7 @@ function menuItem(label) {
 }
 
 const enabledItems = (menu) =>
-  [...menu.querySelectorAll('[role="menuitem"]')]
+  [...menu.querySelectorAll('[role^="menuitem"]')]
     .filter((el) => !el.disabled && el.closest('.menu') === menu);
 
 function openSubmenu(focusFirst) {
@@ -576,6 +577,7 @@ function exitApp() {
 
 const actions = {
   open: pickFile,
+  sidePane: () => setSidePane(!sidePaneShown),
   reload: reloadActive,
   close: () => closeDoc(active),
   closeAll,
@@ -596,7 +598,7 @@ fileMenu.addEventListener('click', (e) => {
 recentBtn.addEventListener('click', () => openSubmenu(true));
 // With a mouse the submenu follows the pointer, like a desktop menu.
 fileMenu.addEventListener('mouseover', (e) => {
-  const item = e.target.closest('[role="menuitem"]');
+  const item = e.target.closest('[role^="menuitem"]');
   if (!item) return;
   if (item === recentBtn) openSubmenu(false);
   else if (item.closest('.menu') === fileMenu) closeSubmenu();
@@ -672,7 +674,14 @@ function closeContextMenu() {
 
 document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  if (openDialog.open) return;
+  if (openDialog.open)
+    return;
+  // The folder tree has a right-click menu of its own (filetree.js).
+  if (sidePaneEl.contains(e.target)) {
+    closeMenu();
+    closeContextMenu();
+    return;
+  }
   if (contextMenu.contains(e.target)) return;
   openContextMenu(e.target, e.clientX, e.clientY);
 });
@@ -710,6 +719,8 @@ const ALLOWED_KEYS = new Set([
   'Ctrl+f', 'Ctrl+p',
   // Zoom ("+" is Shift+"=" on many layouts)
   'Ctrl++', 'Ctrl+Shift++', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0',
+  // Show or hide the side pane (the folder tree), as in text-editor
+  'Ctrl+Alt+p',
 ]);
 
 // Allowed as well when the server was started in dev-tools mode.
@@ -767,6 +778,14 @@ window.addEventListener('keydown', (e) => {
 
 // Whether launch was started with --devtools (or the link asked for
 // ?devtools) is decided at start; see "Starting" at the end.
+
+// Ctrl+Alt+P shows or hides the side pane, as in text-editor.
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey && e.key.toLowerCase() === 'p' && !openDialog.open) {
+    e.preventDefault();
+    setSidePane(!sidePaneShown);
+  }
+});
 
 // F5 and Ctrl+R would reload the page, which forgets the open files; make them
 // re-read the current file instead.
@@ -850,6 +869,93 @@ view.addEventListener('click', (e) => {
 darkQuery.addEventListener('change', () => {
   if (docs[active]) { saveScroll(); showActive(); }
 });
+
+/* ---------- Side pane: the folder tree ---------- */
+
+// filetree.js (copied unchanged from pflagerd/text-editor): a folder tree like
+// Dolphin's Folders panel or WebStorm's Project view. It is rooted at the
+// shown file's folder and follows it when another file is shown; Up and Set
+// as Root look around until then. A click on a Markdown file opens it: in
+// window mode as a tab of this window, in tab mode as a new Chrome tab (each
+// link is a Chrome tab of its own there), or switches to it if it is open
+// here already. Shown or hidden with File → Side-Pane or Ctrl+Alt+P; the
+// choice is remembered.
+const sidePaneEl = document.getElementById('sidepane');
+const sidePaneItem = document.getElementById('sidepane-item');
+const SIDE_PANE_KEY = 'markdown-viewer.sidePane';
+let sidePaneShown = false;
+let tree = null;
+let treeFollows = null;   // the folder the tree last followed
+
+function treeList(dir) {
+  return chromeApp.call('list', { dir, all: true }).then((r) => ({
+    dir: r.dir,
+    parent: r.parent,
+    entries: r.entries.map((e) => ({ name: e.name, isDir: e.dir })),
+  }));
+}
+
+function treeOpen(path) {
+  if (!MARKDOWN_RE.test(path)) {
+    setStatus(`Only Markdown files open in the viewer (${path})`);
+    return;
+  }
+  const i = docs.findIndex((d) => d.path === path);
+  if (i >= 0)
+    activate(i);
+  else if (chromeApp.mode === 'tab' && typeof chromeApp.openTab === 'function')
+    chromeApp.openTab(path);
+  else
+    openPaths([path]);
+}
+
+function followInTree() {
+  const doc = docs[active];
+  if (!tree || !doc)
+    return;
+  const dir = dirOf(doc.path);
+  if (dir !== treeFollows) {
+    treeFollows = dir;
+    tree.setRoot(dir).then(() => tree.reveal(doc.path)).catch(() => {});
+  } else {
+    tree.reveal(doc.path);
+  }
+}
+
+// The page moves right by the pane's width, which you can drag (CSS resize).
+const sidePaneWidth = new ResizeObserver(() => {
+  if (sidePaneShown)
+    document.body.style.setProperty('--sidepane-width', `${sidePaneEl.offsetWidth}px`);
+});
+sidePaneWidth.observe(sidePaneEl);
+
+function setSidePane(on) {
+  sidePaneShown = on;
+  sidePaneEl.hidden = !on;
+  document.body.classList.toggle('with-sidepane', on);
+  sidePaneItem.setAttribute('aria-checked', String(on));
+  try {
+    localStorage.setItem(SIDE_PANE_KEY, on ? '1' : '0');
+  } catch {}
+  if (!on)
+    return;
+  if (!tree) {
+    tree = new FileTree(sidePaneEl, {
+      list: treeList,
+      open: treeOpen,
+    });
+  }
+  if (docs[active]) {
+    followInTree();
+  } else if (!tree.root) {
+    chromeApp.call('config').then((c) => tree.setRoot(c.home)).catch(() => {});
+  }
+}
+
+try {
+  if (localStorage.getItem(SIDE_PANE_KEY) === '1')
+    setSidePane(true);
+} catch {}
 
 /* ---------- Starting ---------- */
 

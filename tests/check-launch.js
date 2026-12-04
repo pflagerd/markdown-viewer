@@ -174,6 +174,19 @@ async function tabMode() {
     await tab.waitForFunction(() => document.title === 'a.md', null, { timeout: 10000 }).catch(() => {});
     check('tab: a page reload shows the file again', (await tab.title()) === 'a.md', await tab.title());
 
+    // The folder tree (side pane): a click on a file opens a Chrome tab of its own
+    await tab.evaluate(() => setSidePane(true));
+    await tab.waitForSelector('#sidepane .ft-row', { timeout: 5000 }).catch(() => {});
+    const [treeTab] = await Promise.all([
+      ctx.waitForEvent('page', { timeout: 10000 }).catch(() => null),
+      tab.locator('#sidepane .ft-row', { hasText: 'b.md' }).click(),
+    ]);
+    if (treeTab)
+      await treeTab.waitForFunction(() => document.title === 'b.md', null, { timeout: 10000 }).catch(() => {});
+    check('tab: a click on a file in the side pane opens it as a new viewer tab', !!treeTab && (await treeTab.title()) === 'b.md', treeTab && treeTab.url());
+    if (treeTab)
+      await treeTab.close();
+
     const big = await open('#big');
     await big.waitForFunction(() => document.body.textContent.includes('THE END'), null, { timeout: 20000 }).catch(() => {});
     check('tab: a file over native messaging\'s 1 MB limit arrives whole', await big.evaluate(() => document.body.textContent.includes('THE END')));

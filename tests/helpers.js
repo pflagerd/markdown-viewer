@@ -267,14 +267,14 @@ async function openFileMenu(page) {
 
 /**
  * Locator of a top-level File menu item by its label, without the shortcut
- * hint: fileMenuItem(page, 'Reload'), 'Open…', 'Close', 'Close All', 'Exit',
+ * hint: fileMenuItem(page, 'Reload'), 'Open…', 'Close', 'Close All', 'Exit', 'Side-Pane',
  * 'Recently Viewed'.
  */
 function fileMenuItem(page, label) {
   const esc = escapeRe(label);
   // The label is followed by an optional shortcut (<kbd>) or submenu arrow.
-  return fileMenu(page).locator('> [role="menuitem"], #recent-btn')
-    .filter({ hasText: new RegExp(`^\\s*${esc}\\s*(F5|O|▸)?\\s*$`) });
+  return fileMenu(page).locator('> [role^="menuitem"], #recent-btn')
+    .filter({ hasText: new RegExp(`^\\s*${esc}\\s*(F5|O|Ctrl\\+Alt\\+P|▸)?\\s*$`) });
 }
 
 /** Opens the File menu if necessary and clicks the item with this label. */

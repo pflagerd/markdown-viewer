@@ -497,6 +497,7 @@ test.describe('designed-in keys', () => {
       'PageUp', 'PageDown', 'Home', 'End', 'Space', 'Shift+Space', 'Ctrl+Home', 'Ctrl+End',
       'Ctrl+c', 'Ctrl+a', 'Ctrl+f', 'Ctrl+p',
       'Ctrl++', 'Ctrl+Shift++', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0',
+      'Ctrl+Alt+p',
     ].sort());
     expect(known.devtools).toEqual(
       ['F12', 'Ctrl+Shift+i', 'Ctrl+Shift+j', 'Ctrl+Shift+c', 'Ctrl+Shift+r', 'Ctrl+F5'].sort());
@@ -673,9 +674,10 @@ test.describe('every other keystroke', () => {
         'PageUp', 'PageDown', 'Home', 'End', 'Space', 'Shift+Space', 'Ctrl+Home', 'Ctrl+End',
         'Ctrl+c', 'Ctrl+a', 'Ctrl+f', 'Ctrl+p',
         'Ctrl++', 'Ctrl+Shift++', 'Ctrl+=', 'Ctrl+-', 'Ctrl+0',
+        'Ctrl+Alt+p',
       ]);
       // The app itself cancels these two (it re-reads the file instead).
-      const handled = new Set(['F5', 'Ctrl+r']);
+      const handled = new Set(['F5', 'Ctrl+r', 'Ctrl+Alt+p']);
       const keys = [
         ...'abcdefghijklmnopqrstuvwxyz', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', ...'0123456789',
         ...'`~!@#$%^&*()-_=+[]{}\\|;:\'",<.>/?', ' ', 'é', 'ß', 'я',

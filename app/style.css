@@ -174,7 +174,24 @@ body {
 #open-dialog button:disabled { opacity: .5; cursor: default; }
 #open-ok:not(:disabled) { background: var(--link); border-color: var(--link); color: #fff; }
 
+/* The side pane: filetree.js's folder tree, fixed at the left; the page
+   (toolbar and document) moves right by its width. Its colours map
+   filetree.css's names onto the viewer's own. */
+#sidepane {
+  position: fixed; top: 0; left: 0; bottom: 0; z-index: 15;
+  width: 260px; min-width: 140px; max-width: 70vw; resize: horizontal; overflow: hidden;
+  border-right: 1px solid var(--border);
+  --view: var(--bg); --dim: var(--muted); --hover: var(--subtle); --sel-bg: var(--link); --sel-fg: #fff;
+  --border-soft: var(--border); --button: var(--bg); --accent: var(--link);
+}
+#sidepane[hidden] { display: none; }
+body.with-sidepane { padding-left: var(--sidepane-width, 260px); }
+#toolbar .menu [role="menuitemcheckbox"]::before { content: ""; display: inline-block; width: 1.1em; margin-left: -.35rem; }
+#toolbar .menu [role="menuitemcheckbox"][aria-checked="true"]::before { content: "✓"; }
+
 @media print {
+  #sidepane { display: none; }
+  body.with-sidepane { padding-left: 0; }
   #toolbar, #context-menu { display: none; }
   .markdown-body { max-width: none; padding: 0; }
   .markdown-body pre { white-space: pre-wrap; }

@@ -113,6 +113,22 @@ its origin to `FRAME_ANCESTORS` in `extension/app-shim.js` and its ID to `extens
 Open uses its own dialog rather than Chrome's file picker because Chrome's picker gives a page a file's contents but
 not its path, and the viewer needs the path to read the file again and to find the images and files it links to.
 
+### Side pane: the folder tree
+
+**File → Side-Pane** (`Ctrl+Alt+P`) shows a folder tree at the left, like Dolphin's Folders panel or WebStorm's
+Project view, the same one as in text-editor (`app/filetree.js` and `app/filetree.css`, copied unchanged from
+pflagerd/text-editor at commit `1e4a488`). It is rooted at the shown file's folder and follows it when you switch to a
+file in another folder.
+
+- Folders open in place (▸/▾). A double click on a folder, or **Set as Root** in its right-click menu, makes it the
+  root. **Up** (^) goes to the parent folder.
+- The eye button shows dot files, and the reload button reads the folders again.
+- A click on a Markdown file opens it. In a window it opens as a tab of that window. In a Chrome tab it opens as a
+  new Chrome tab, since each link is a tab of its own there. A file that is open already is switched to. Other files
+  are listed but not opened.
+- From the keyboard, with the tree focused: ↑/↓ move, → opens a folder, ← closes it, Enter opens, Home/End.
+- The pane's width can be dragged at its bottom-right corner. Whether it is shown is remembered.
+
 ### Keyboard
 
 Only these keys do anything; every other keystroke is suppressed (in the Open dialog's path field, typing works too).
@@ -127,6 +143,7 @@ Only these keys do anything; every other keystroke is suppressed (in the Open di
 | `Ctrl+F` | Chrome's find bar |
 | `Ctrl+P` | Print |
 | `Ctrl +`, `Ctrl -`, `Ctrl 0`, `Ctrl`+mouse wheel | Zoom |
+| `Ctrl+Alt+P` | Show or hide the side pane |
 
 With `--devtools` (or `?devtools` on a link) the viewer also lets through `F12`, `Ctrl+Shift+I`, `Ctrl+Shift+J`,
 `Ctrl+Shift+C`, `Ctrl+Shift+R` and `Ctrl+F5`.
@@ -148,6 +165,7 @@ Chrome's own context menu is replaced by: **Copy** (when text is selected), **Co
 | `launch` | the launcher, link and Open With handler, and native messaging host |
 | `api.js` | what the page asks node for: read a file, an image, list a folder, Recently Viewed |
 | `app/` | the viewer page (`index.html`, `app.js`, `style.css`, `icons/`, `vendor/`) |
+| `app/filetree.js`, `app/filetree.css` | the side pane's folder tree: unchanged copies from pflagerd/text-editor at commit `1e4a488` |
 | `chrome-app.js` | from [pflagerd/terminal](https://github.com/pflagerd/terminal) commit `caf40ef` (PR 4): dolphin-lite-web's at `88249b0` plus its `appWindows` option for `--app` windows |
 | `cdp.js`, `native-messaging.js` | unchanged copies from dolphin-lite-web at commit `88249b0` |
 | `extension/` | the Chrome extension for tab mode (`app/` is copied into `extension/app/` by `--install-extension`) |
@@ -165,8 +183,8 @@ npm run check                      # runs `node tests/check-launch.js`
 xvfb-run -a npm run check          # the same with a display, so window mode uses a real --app window
 ```
 
-`npm test` runs 443 tests of the page (rendering, sanitizing, File menu and Open dialog, tabs, Recently Viewed,
-keys, the right-click menu). Each test loads the page from launch's own `serve()` and answers its calls with the real
+`npm test` runs 457 tests of the page (rendering, sanitizing, File menu and Open dialog, tabs, Recently Viewed,
+keys, the right-click menu, the side pane). Each test loads the page from launch's own `serve()` and answers its calls with the real
 `api.js`, in a temporary folder of its own (see `tests/helpers.js`). `npm run check` drives the real modes end to end
 in throwaway profiles and folders: window mode through `chrome-app.js`, `launch` as a native messaging host
 (including a 1.6 MB file in pieces), the extension in Chromium with `web+mdview:` links on a local page, and
