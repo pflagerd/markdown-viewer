@@ -105,6 +105,9 @@ its origin to `FRAME_ANCESTORS` in `extension/app-shim.js` and its ID to `extens
 |------|--------------|
 | **Open…** (`o`) | The viewer's own Open dialog: folders and Markdown files (tick **All files** for the rest), a path field you can type into, Ctrl+click for several files. Each chosen file opens in a new tab. |
 | **Recently Viewed** | The last 10 files viewed, newest first (full path in the tooltip); choosing one opens it. **Clear** at the bottom empties the list. |
+| **Side-Pane** (`Ctrl+Alt+P`) | Shows or hides the folder tree (below). |
+| **Dark Theme** | Flips between Light and Dark, like the toolbar's theme button; checked when dark. |
+| **Automatic Theme** | Follows Chrome's light or dark appearance again; checked when on. |
 | **Reload** (`F5`, `Ctrl+R`, `r`) | Reads the current file from disk again, keeping the scroll position. |
 | **Close** | Closes the current file. Tabs also have their own × and close on middle-click. |
 | **Close All** | Closes every file in the window. |
