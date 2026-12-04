@@ -27,7 +27,7 @@ const { serve, ORIGIN } = require('../launch');
 
 const expect = base.expect;
 
-const workDirs = new WeakMap();   // browser context -> { root, dir, recentFile, api }
+const workDirs = new WeakMap();   // browser context -> { root, dir, recentFile, settingsFile, api }
 
 // Set up per browser context, so that every page (window) of a test shares
 // one folder of files and one Recently Viewed list, as windows of one
@@ -38,8 +38,9 @@ const test = base.test.extend({
     const dir = path.join(root, 'docs');
     fs.mkdirSync(dir);
     const recentFile = path.join(root, 'config', 'recent.json');
-    const api = makeApi({ recentFile });
-    workDirs.set(context, { root, dir, recentFile, api });
+    const settingsFile = path.join(root, 'config', 'settings.json');
+    const api = makeApi({ recentFile, settingsFile });
+    workDirs.set(context, { root, dir, recentFile, settingsFile, api });
     await context.route(`${ORIGIN}/**`, async (route) => {
       const res = await serve(new URL(route.request().url()));
       if (!res) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not found' });

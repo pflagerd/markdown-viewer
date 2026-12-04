@@ -10,7 +10,6 @@ const fileMenu = document.getElementById('file-menu');
 const recentBtn = document.getElementById('recent-btn');
 const recentMenu = document.getElementById('recent-menu');
 const contextMenu = document.getElementById('context-menu');
-const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
 const docs = [];            // open documents: { path, name, source, scroll }
 let active = -1;            // index into docs of the one being shown, -1 if none
@@ -90,7 +89,7 @@ async function renderMermaid(root, seq) {
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
-    theme: darkQuery.matches ? 'dark' : 'default',
+    theme: isDarkTheme() ? 'dark' : 'default',
   });
   let n = 0;
   for (const code of blocks) {
@@ -578,6 +577,8 @@ function exitApp() {
 const actions = {
   open: pickFile,
   sidePane: () => setSidePane(!sidePaneShown),
+  darkTheme: () => setTheme(toggledTheme()),
+  autoTheme: () => setTheme(theme === 'auto' ? (isDarkTheme() ? 'dark' : 'light') : 'auto'),
   reload: reloadActive,
   close: () => closeDoc(active),
   closeAll,
@@ -865,10 +866,40 @@ view.addEventListener('click', (e) => {
   }
 });
 
-// Diagrams and code colours follow the OS colour scheme.
-darkQuery.addEventListener('change', () => {
-  if (docs[active]) { saveScroll(); showActive(); }
+// Diagrams are drawn in the theme's colours, so they are drawn again when it
+// changes: by Chrome's setting in Auto, or by the theme button (theme.js).
+function redrawForTheme() {
+  if (docs[active] && view.querySelector('.mermaid-diagram')) {
+    saveScroll();
+    showActive();
+  }
+}
+themeDarkQuery.addEventListener('change', () => {
+  if (theme === 'auto')
+    redrawForTheme();
 });
+
+// Shows theme t (theme.js), drawing diagrams again if the look changed
+function changeTheme(t) {
+  const wasDark = isDarkTheme();
+  applyTheme(t);
+  if (isDarkTheme() !== wasDark)
+    redrawForTheme();
+}
+
+function setTheme(t) {
+  changeTheme(t);
+  chromeApp.call('settingsSet', { theme }).catch((e) => setStatus(`Could not save the theme: ${e.message || e}`));
+}
+
+applyTheme(theme);   // the button's tip and the menu's checks, now that they exist
+document.getElementById('theme-btn').addEventListener('click', () => setTheme(toggledTheme()));
+// The saved choice wins over this page's copy (window and tab mode keep
+// separate copies, but share the settings file).
+chromeApp.call('settingsGet').then((s) => {
+  if (s && THEMES.includes(s.theme) && s.theme !== theme)
+    changeTheme(s.theme);
+}).catch(() => {});
 
 /* ---------- Side pane: the folder tree ---------- */
 

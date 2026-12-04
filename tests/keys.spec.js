@@ -433,17 +433,18 @@ test.describe('designed-in keys', () => {
       return el.getAttribute('aria-label') || (el.querySelector('span') || el).textContent.trim();
     });
     const order = [];
-    for (let i = 0; i < 5; i++) {
+    const THEME = 'Theme: Light (automatic, follows Chrome). Click for Dark';
+    for (let i = 0; i < 6; i++) {
       expect((await press(page, 'Tab')).prevented).toBe(false);
       order.push(await focus());
     }
-    expect(order).toEqual(['File', 'one.md', 'Close one.md', 'two.md', 'Close two.md']);
+    expect(order).toEqual(['File', THEME, 'one.md', 'Close one.md', 'two.md', 'Close two.md']);
     const back = [];
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       expect((await press(page, 'Shift+Tab')).prevented).toBe(false);
       back.push(await focus());
     }
-    expect(back).toEqual(['two.md', 'Close one.md', 'one.md', 'File']);
+    expect(back).toEqual(['two.md', 'Close one.md', 'one.md', THEME, 'File']);
   });
 
   test('r and o keep working while a toolbar control has focus', async ({ page }) => {

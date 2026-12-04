@@ -187,6 +187,22 @@ async function tabMode() {
     if (treeTab)
       await treeTab.close();
 
+    // The theme button's choice is saved by the native host
+    const settings = path.join(tmp, 'host-config', 'markdown-viewer', 'settings.json');
+    const want = await tab.evaluate(() => toggledTheme());
+    await tab.click('#theme-btn');
+    const deadline = Date.now() + 5000;
+    const savedTheme = () => {
+      try {
+        return JSON.parse(fs.readFileSync(settings, 'utf8')).theme;
+      } catch {
+        return null;
+      }
+    };
+    while (savedTheme() !== want && Date.now() < deadline)
+      await sleep(100);
+    check('tab: the theme button flips the theme and node saves it', savedTheme() === want && (await tab.evaluate(() => document.documentElement.dataset.theme)) === want, savedTheme());
+
     const big = await open('#big');
     await big.waitForFunction(() => document.body.textContent.includes('THE END'), null, { timeout: 20000 }).catch(() => {});
     check('tab: a file over native messaging\'s 1 MB limit arrives whole', await big.evaluate(() => document.body.textContent.includes('THE END')));

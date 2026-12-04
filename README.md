@@ -13,7 +13,7 @@ server, no TCP port and no npm dependency at run time. Requirements are tracked 
 - Math with KaTeX (`$…$`, `$$…$$`, ` ```math ` fenced blocks)
 - Relative images (`![](img/x.png)`) and links to other Markdown files (`[next](part2.md#intro)`) work: node reads
   them next to the document
-- Light and dark, following Chrome's appearance setting (`prefers-color-scheme`)
+- Light and dark: automatic (following Chrome's appearance setting, `prefers-color-scheme`) until you pick one with the toolbar's theme button
 - Raw HTML in a document is sanitized by DOMPurify; scripts in a document never run
 - No build step; every library is vendored under `app/vendor/`
 
@@ -113,6 +113,15 @@ its origin to `FRAME_ANCESTORS` in `extension/app-shim.js` and its ID to `extens
 Open uses its own dialog rather than Chrome's file picker because Chrome's picker gives a page a file's contents but
 not its path, and the viewer needs the path to read the file again and to find the images and files it links to.
 
+### Theme
+
+The round half-filled button at the right of the toolbar flips between Light and Dark, one click each way, as in
+text-editor. Until the first click the theme is automatic: it follows Chrome's appearance setting
+([`prefers-color-scheme`](https://drafts.csswg.org/mediaqueries-5/#prefers-color-scheme)). **File → Dark Theme** does
+what the button does and is checked when the viewer is dark; **File → Automatic Theme** goes back to following Chrome.
+Code colours and Mermaid diagrams switch with it. The choice is kept in `~/.config/markdown-viewer/settings.json`,
+shared by windows and Chrome tabs.
+
 ### Side pane: the folder tree
 
 **File → Side-Pane** (`Ctrl+Alt+P`) shows a folder tree at the left, like Dolphin's Folders panel or WebStorm's
@@ -163,8 +172,8 @@ Chrome's own context menu is replaced by: **Copy** (when text is selected), **Co
 | File | What it is |
 |---|---|
 | `launch` | the launcher, link and Open With handler, and native messaging host |
-| `api.js` | what the page asks node for: read a file, an image, list a folder, Recently Viewed |
-| `app/` | the viewer page (`index.html`, `app.js`, `style.css`, `icons/`, `vendor/`) |
+| `api.js` | what the page asks node for: read a file, an image, list a folder, Recently Viewed, the theme setting |
+| `app/` | the viewer page (`index.html`, `app.js`, `theme.js`, `style.css`, `icons/`, `vendor/`) |
 | `app/filetree.js`, `app/filetree.css` | the side pane's folder tree: unchanged copies from pflagerd/text-editor at commit `1e4a488` |
 | `chrome-app.js` | from [pflagerd/terminal](https://github.com/pflagerd/terminal) commit `caf40ef` (PR 4): dolphin-lite-web's at `88249b0` plus its `appWindows` option for `--app` windows |
 | `cdp.js`, `native-messaging.js` | unchanged copies from dolphin-lite-web at commit `88249b0` |
@@ -183,8 +192,8 @@ npm run check                      # runs `node tests/check-launch.js`
 xvfb-run -a npm run check          # the same with a display, so window mode uses a real --app window
 ```
 
-`npm test` runs 457 tests of the page (rendering, sanitizing, File menu and Open dialog, tabs, Recently Viewed,
-keys, the right-click menu, the side pane). Each test loads the page from launch's own `serve()` and answers its calls with the real
+`npm test` runs 467 tests of the page (rendering, sanitizing, File menu and Open dialog, tabs, Recently Viewed,
+keys, the right-click menu, the side pane, the theme). Each test loads the page from launch's own `serve()` and answers its calls with the real
 `api.js`, in a temporary folder of its own (see `tests/helpers.js`). `npm run check` drives the real modes end to end
 in throwaway profiles and folders: window mode through `chrome-app.js`, `launch` as a native messaging host
 (including a 1.6 MB file in pieces), the extension in Chromium with `web+mdview:` links on a local page, and

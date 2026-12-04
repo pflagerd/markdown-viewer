@@ -3,7 +3,7 @@
 // The same operations answer in both modes: window mode (chrome-app.js runs
 // them in launch) and tab mode (launch runs them as the extension's native
 // messaging host). The page only ever reads: nothing here writes a file
-// except the Recently Viewed list.
+// except the Recently Viewed list and the settings.
 //
 //   config()               → { home }
 //   read({ path })          → { path, name, text }      a Markdown file
@@ -15,6 +15,8 @@
 //   recentGet()             → [{ path, name }]          newest first
 //   recentAdd({ path })     → the new list
 //   recentClear()           → []
+//   settingsGet()           → { theme }                 'auto' | 'light' | 'dark'
+//   settingsSet({ theme })  → the new settings
 // Uses only node's built-in modules.
 
 const fs   = require('fs');
@@ -24,6 +26,8 @@ const path = require('path');
 const CONFIG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'markdown-viewer');
 const RECENT_FILE = path.join(CONFIG_DIR, 'recent.json');
 const RECENT_MAX = 10;
+const SETTINGS_FILE = path.join(CONFIG_DIR, 'settings.json');
+const THEMES = ['auto', 'light', 'dark'];
 
 const MAX_TEXT  = 32 * 1024 * 1024;   // a Markdown file larger than this is refused
 const MAX_IMAGE = 16 * 1024 * 1024;
@@ -51,7 +55,21 @@ async function statFile(p, max) {
   return st;
 }
 
-function makeApi({ recentFile = RECENT_FILE } = {}) {
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;   // written whole, then renamed
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  fs.renameSync(tmp, file);
+}
+
+function makeApi({ recentFile = RECENT_FILE, settingsFile = SETTINGS_FILE } = {}) {
+  const readSettings = () => {
+    let s = {};
+    try {
+      s = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+    } catch {}
+    return { theme: s && THEMES.includes(s.theme) ? s.theme : 'auto' };
+  };
   const readRecent = () => {
     try {
       const list = JSON.parse(fs.readFileSync(recentFile, 'utf8'));
@@ -127,7 +145,15 @@ function makeApi({ recentFile = RECENT_FILE } = {}) {
       return writeRecent(list.slice(0, RECENT_MAX));
     },
     async recentClear() { return writeRecent([]); },
+    async settingsGet() { return readSettings(); },
+    async settingsSet({ theme } = {}) {
+      if (!THEMES.includes(theme))
+        throw new Error(`Not a theme: ${theme}`);
+      const settings = { ...readSettings(), theme };
+      writeJson(settingsFile, settings);
+      return settings;
+    },
   };
 }
 
-module.exports = { makeApi, RECENT_FILE, MARKDOWN_RE };
+module.exports = { makeApi, RECENT_FILE, SETTINGS_FILE, MARKDOWN_RE };

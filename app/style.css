@@ -8,8 +8,10 @@
   --error: #cf222e;
   color-scheme: light dark;
 }
+/* Dark follows Chrome (prefers-color-scheme) unless the toolbar's theme button
+   forces one: <html data-theme="light|dark">, set by theme.js. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0d1117;
     --fg: #e6edf3;
     --muted: #9198a1;
@@ -19,6 +21,17 @@
     --error: #ff7b72;
   }
 }
+:root[data-theme="dark"] {
+    --bg: #0d1117;
+    --fg: #e6edf3;
+    --muted: #9198a1;
+    --border: #3d444d;
+    --subtle: #161b22;
+    --link: #4493f8;
+    --error: #ff7b72;
+  color-scheme: dark;
+}
+:root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }
 /* Anchors must land below the sticky toolbar. This is a margin on the targets,
@@ -68,6 +81,12 @@ body {
 #toolbar .menu button[aria-expanded="true"] { background: var(--subtle); outline: none; }
 .menu hr { height: 1px; margin: .25rem 0; background: var(--border); border: 0; }
 .menu kbd, .menu .arrow { font: inherit; color: var(--muted); }
+#toolbar #theme-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.75rem; height: 1.75rem; padding: 0; margin-left: auto;
+  color: var(--fg); background: transparent; border: 1px solid transparent; border-radius: 4px; cursor: pointer;
+}
+#toolbar #theme-btn:hover, #toolbar #theme-btn:focus-visible { background: var(--border); }
 #tabs { flex-basis: 100%; display: flex; gap: 2px; overflow-x: auto; margin-bottom: -.35rem; }
 #tabs[hidden] { display: none; }
 .tab {
