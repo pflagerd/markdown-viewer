@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>markdown-viewer: set up web+mdview links</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f6f8fa; --fg: #1f2328; --muted: #59636e; --code: #953800; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --code: #ffa657; } }
+  body { margin: 0; padding: 40px 48px; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, sans-serif; max-width: 760px; }
+  code { color: var(--code); font-family: ui-monospace, monospace; }
+  button { font: inherit; padding: 8px 18px; border-radius: 6px; border: 1px solid #1f6feb; background: #1f6feb; color: #fff; cursor: pointer; }
+  #status { margin-top: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<h1>markdown-viewer</h1>
+<p>Links like <code>&lt;a target="_blank" href="web+mdview:some/notes.md"&gt;</code> open the file in the Markdown Viewer, as a
+tab in this Chrome. On your local pages (<code>http://localhost</code>, <code>127.0.0.1</code> and, if you allow it in
+the extension's details, <code>file://</code>) that already works. For such links on any other page, Chrome has to know
+that this extension handles <code>web+mdview:</code> links: click the button, then allow it in the small prompt Chrome
+shows next to the address bar.</p>
+<p><button id="register">Handle web+mdview: links</button></p>
+<p id="status"></p>
+<p>Relative paths (<code>web+mdview:docs/notes.md</code>) are relative to the folder that contains your
+markdown-viewer checkout; absolute ones look like <code>web+mdview:///home/you/notes.md</code>. Add <code>?window</code> for a
+separate window. You can undo this in <code>chrome://settings/handlers</code>.</p>
+<script src="setup.js"></script>
+</body>
+</html>
